@@ -9,6 +9,7 @@
 
   const imageUrl = ref('');
   const imageName = ref(DEFAULT_IMAGE_NAME);
+  const actionUrl = ref('');
   const title = ref('');
   const updateInterval = ref(String(DEFAULT_UPDATE_INTERVAL));
   const saving = ref(false);
@@ -30,6 +31,9 @@
         if ((newSettings as any).imageName !== undefined) {
           imageName.value = (newSettings as any).imageName || DEFAULT_IMAGE_NAME;
         }
+        if ((newSettings as any).actionUrl !== undefined) {
+          actionUrl.value = (newSettings as any).actionUrl || '';
+        }
         if ((newSettings as any).title !== undefined) {
           title.value = (newSettings as any).title || '';
         }
@@ -48,6 +52,7 @@
         ...property.settings,
         imageUrl: imageUrl.value || '',
         imageName: imageName.value || DEFAULT_IMAGE_NAME,
+        actionUrl: actionUrl.value || '',
         title: title.value || '',
         updateInterval: Number(updateInterval.value) || DEFAULT_UPDATE_INTERVAL
       } as any;
@@ -91,6 +96,9 @@
         if (settings.imageName !== undefined) {
           imageName.value = settings.imageName || DEFAULT_IMAGE_NAME;
         }
+        if (settings.actionUrl !== undefined) {
+          actionUrl.value = settings.actionUrl || '';
+        }
         if (settings.title !== undefined) {
           title.value = settings.title || '';
         }
@@ -127,6 +135,21 @@
         />
         <div class="field-help">
           Name for saved image file (saved to data/last/{name}.png)
+        </div>
+      </div>
+    </TabView>
+
+    <TabView label="Action">
+      <div class="field-wrapper">
+        <label class="field-label">Action URL:</label>
+        <input
+          v-model="actionUrl"
+          placeholder="http://127.0.0.1:9722/claude-wt/slot/1/press"
+          class="field-input text-input"
+          :disabled="saving"
+        />
+        <div class="field-help">
+          URL to POST when the button is pressed. Leave empty to only refresh the image.
         </div>
       </div>
     </TabView>

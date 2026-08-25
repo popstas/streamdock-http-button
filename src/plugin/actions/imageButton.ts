@@ -194,6 +194,24 @@ export default function (name: string) {
     });
   };
 
+  // Button action: raise the session window on the other side. Errors must
+  // not be swallowed silently — nothing shows up on the deck otherwise, and
+  // the console is the only trace left.
+  const sendAction = async (context: string) => {
+    const action = plugin.getAction(context);
+    const settings = action?.settings as any;
+    const actionUrl = settings?.actionUrl || '';
+    if (!actionUrl) return;
+    try {
+      const response = await fetch(actionUrl, { method: 'POST' });
+      if (!response.ok) {
+        console.warn(`[ImageButton] Action URL answered ${response.status}: ${actionUrl}`);
+      }
+    } catch (error) {
+      console.error(`[ImageButton] Action request failed for ${actionUrl}:`, error);
+    }
+  };
+
   // Load image from URL and set it
   const loadImageContent = async (context: string, forceUpdate = false) => {
     try {
@@ -246,13 +264,20 @@ export default function (name: string) {
           reader.readAsDataURL(blob);
         });
         
-        // Resize and crop image to 128x128 (max size, crop bottom right)
+        // Resize and crop image to 128x128 (max size, crop bottom right).
+        // SVG responses go to setImage as-is: the canvas in resizeAndCropImage
+        // relies on the image's intrinsic size, which SVGs can leave empty,
+        // silently blanking the button. Ours is already exactly 128x128.
+        const contentType = response.headers.get('content-type') || '';
+        const isSvg = contentType.includes('image/svg+xml');
         let processedDataUrl = dataUrl;
-        try {
-          processedDataUrl = await resizeAndCropImage(dataUrl);
-          console.log('[ImageButton] Image resized and cropped to 128x128');
-        } catch (error) {
-          console.warn('[ImageButton] Failed to resize/crop image, using original:', error);
+        if (!isSvg) {
+          try {
+            processedDataUrl = await resizeAndCropImage(dataUrl);
+            console.log('[ImageButton] Image resized and cropped to 128x128');
+          } catch (error) {
+            console.warn('[ImageButton] Failed to resize/crop image, using original:', error);
+          }
         }
 
         // Set the image
@@ -343,15 +368,19 @@ export default function (name: string) {
     },
     keyUp({ context, payload }) {
       console.log(`[ImageButton] Button pressed (keyUp): ${context}`);
-      // Force update image on button press
-      imageUrlMap.delete(context);
-      loadImageContent(context, true);
+      // Raise the window first: that's what the press was for. The refresh
+      // that follows will show the "needs attention" mark already cleared.
+      sendAction(context).finally(() => {
+        imageUrlMap.delete(context);
+        loadImageContent(context, true);
+      });
     },
     touchTap({ context, payload }) {
       console.log(`[ImageButton] Button pressed (touchTap): ${context}`);
-      // Force update image on button press
-      imageUrlMap.delete(context);
-      loadImageContent(context, true);
+      sendAction(context).finally(() => {
+        imageUrlMap.delete(context);
+        loadImageContent(context, true);
+      });
     }
   });
 }
