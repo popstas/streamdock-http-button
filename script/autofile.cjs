@@ -73,6 +73,13 @@ manifest.ApplicationsToMonitor = ApplicationsToMonitor;
 fs.writeJSONSync('./dist/manifest.json', manifest, { spaces: 2, EOL: '\r\n' });
 
 // 复制到插件文件夹
+// Windows only: StreamDock keeps its plugins under %APPDATA%. On any other
+// machine (CI, a Linux box building for a deploy script) there is no such
+// folder, and dist/ is the whole result.
+if (!process.env.APPDATA) {
+  console.warn('[autofile] APPDATA is not set: skipping the copy into the StreamDock plugins folder, dist/ is ready');
+  return;
+}
 const PluginName = `${PUUID}.sdPlugin`;
 const PluginPath = path.join(process.env.APPDATA, 'HotSpot/StreamDock/plugins', PluginName);
 try {
@@ -82,4 +89,3 @@ try {
 }
 fs.ensureDirSync(PluginPath);
 fs.copySync('./dist', PluginPath);
-

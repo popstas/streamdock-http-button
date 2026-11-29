@@ -6,7 +6,10 @@
     "build": "vite build && node ./script/autofile.cjs",
     "start": "vite preview",
     "format": "prettier . --write",
-    "http-server": "node ./script/http-server.cjs"
+    "http-server": "node ./script/http-server.cjs",
+    "build:opendeck": "node ./script/build-opendeck.mjs",
+    "opendeck:profile": "node ./script/opendeck-profile.mjs",
+    "test": "vitest run"
   },
   "dependencies": {
     "pinia": "^2.1.7",
@@ -16,9 +19,12 @@
     "@types/node": "^20.11.10",
     "@vitejs/plugin-vue": "^5.0.4",
     "fs-extra": "^11.2.0",
+    "jsdom": "^25.0.1",
     "prettier": "^3.2.5",
     "unplugin-auto-import": "^0.17.5",
     "vite": "^5.1.5",
-    "vite-plugin-singlefile": "^2.0.1"
+    "vite-plugin-singlefile": "^2.0.1",
+    "vitest": "^2.1.9",
+    "ws": "^8.23.1"
   }
 }
