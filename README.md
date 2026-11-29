@@ -152,6 +152,43 @@ In production, StreamDock automatically launches the plugin with command-line ar
 
 The plugin detects these parameters and automatically establishes a WebSocket connection to StreamDock for bidirectional communication. No manual setup is required - simply build the plugin and use it in StreamDock.
 
+## OpenDeck
+
+The same `imageButton` also exists as a plugin for [OpenDeck](https://github.com/nekename/OpenDeck) (Elgato-SDK
+host that drives Mirabox/Ajazz boards). It lives in `opendeck/` and is a separate, small plugin: only the
+`imageButton` action, no Vue, no build step. The StreamDock build is untouched.
+
+Why not the StreamDock build as is: OpenDeck loads it (the manifest parses), but it cannot work there —
+its plugin page runs in a webview and cannot read the picture because the slot server sends no CORS headers,
+it ignores the WebSocket when the port arrives as a number, it matches actions as `<plugin dir>.<name>` while
+OpenDeck's plugin id is the folder name (`...sdPlugin`), and OpenDeck appends `.png` to image paths itself.
+The OpenDeck plugin therefore runs under **node** (>= 20), where none of this applies.
+
+```bash
+npm test                    # vitest: controller, settings, images, manifest, profile, property inspector, plugin end to end
+npm run build:opendeck      # -> dist-opendeck/pro.popstas.httpbutton.sdPlugin
+```
+
+Install: copy `dist-opendeck/pro.popstas.httpbutton.sdPlugin` to `%APPDATA%\opendeck\plugins\`. OpenDeck reads
+plugins at start; to pick up a new build without restarting it run `opendeck.exe --reload-plugin pro.popstas.httpbutton.sdPlugin`.
+Node's log of the plugin is `%LOCALAPPDATA%\opendeck\logs\plugins\pro.popstas.httpbutton.sdPlugin.log`.
+
+Settings of a key (the same names as in the StreamDock build): `imageUrl`, `actionUrl`, `updateInterval` (ms,
+default 60000, minimum 1000), `title`. Set them in the property inspector, or write them into a profile file:
+
+```bash
+npm run opendeck:profile -- --positions 0,1,2,3,4 > Default.json      # slots 1-5 on the top row
+npm run opendeck:profile -- --base existing/Default.json --out Default.json   # keep the other keys
+```
+
+OpenDeck profiles are `%APPDATA%\opendeck\profiles\<device>\<profile>.json` with `keys` of 18 entries
+(`index = row * 6 + column`); the script prints the exact shape OpenDeck reads. It never writes into the
+OpenDeck config by itself.
+
+Behaviour: on `willAppear`, on every `updateInterval` and after every press the plugin fetches `imageUrl` and calls
+`setImage` (only when the picture changed). `keyUp` POSTs `actionUrl`, then re-reads the picture; a failed press
+shows OpenDeck's alert on the key. Non-square pictures are stretched by OpenDeck, not cropped.
+
 ## License
 
 This project is part of the StreamDock Plugin SDK.

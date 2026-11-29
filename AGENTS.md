@@ -115,6 +115,20 @@ streamdock-http-button/
 - `npm run build` - сборка плагина для продакшена
 - `npm start` - предпросмотр собранного плагина
 
+### OpenDeck-сборка
+
+Рядом с StreamDock-плагином лежит отдельный маленький плагин для OpenDeck (`opendeck/`, обычный ESM под node, без
+сборщика): только действие `imageButton`. Почему не та же сборка: webview OpenDeck не прочитает картинку со слотового
+сервера (нет CORS), порт приходит числом, id плагина там — имя папки `...sdPlugin`, а к путям картинок OpenDeck сам
+дописывает `.png`.
+
+- `opendeck/plugin.mjs` — точка входа, сокет и регистрация; вся логика в `opendeck/lib/controller.mjs` (без побочных
+  эффектов, всё внедряется — тестируется без доски).
+- `opendeck/pi.html` + `pi.mjs` — свойство-инспектор (imageUrl, actionUrl, updateInterval, title).
+- `opendeck/manifest.mjs`, `opendeck/profile.mjs` — manifest.json и ключи профиля OpenDeck (`script/opendeck-profile.mjs`).
+- `npm test` — vitest; `npm run build:opendeck` — `dist-opendeck/pro.popstas.httpbutton.sdPlugin`.
+- Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--reload` перезапускает плагин, `--restart` — OpenDeck).
+
 ### Формат MD файла
 
 Каждая непустая строка (кроме начинающихся с "button content:") становится отдельной кнопкой:
