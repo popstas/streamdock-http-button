@@ -189,6 +189,56 @@ Behaviour: on `willAppear`, on every `updateInterval` and after every press the 
 `setImage` (only when the picture changed). `keyUp` POSTs `actionUrl`, then re-reads the picture; a failed press
 shows OpenDeck's alert on the key. Non-square pictures are stretched by OpenDeck, not cropped.
 
+### Moving StreamDock profiles to OpenDeck
+
+`script/streamdock-to-opendeck.mjs` turns StreamDock profile manifests (`manifest.json` of an `.sdProfile`, the
+`Actions["col,row"]` format) into OpenDeck profile files. It writes only into `--out`:
+
+```bash
+node script/streamdock-to-opendeck.mjs --out data/opendeck-profiles \
+  data/pc-profiles/windows-controller.manifest.json data/pc-profiles/browser.manifest.json
+# icons are read from data/pc-profiles/images/<manifest name>/ (copy the .sdProfile's Images folder there)
+# --device 99-XXXX   device id (default: 99- + DeviceSerialNumber of the manifest)
+# --multimedia-map 0=MediaPlayPause,1=MediaPrevTrack   StreamDock Multimedia actionIdx -> enigo key (the table is not known)
+```
+
+| StreamDock action | OpenDeck |
+|---|---|
+| `pro.popstas.httpbutton.imageButton` | this plugin (`imageUrl`, `actionUrl`, `title`, `updateInterval`; `imageName` dropped); an info screen (column 5) becomes a normal key |
+| `system.website` | starter pack **Open URL** (`down` = URL, title kept, icon kept) |
+| `system.hotkey` | starter pack **Simulate Input** (enigo tokens, `Cmd` = Windows key) |
+| `system.open` | starter pack **Run Command** (`start "" "<path>"`) |
+| `system.multimedia` | **Simulate Input** with a media key, only for indexes given in `--multimedia-map` |
+| `profile.rotate` | starter pack **Switch Profile**, PC profile id -> profile name; empty id (= next page) is skipped |
+| `device.brightness` | **Device Brightness** (`{}` = increase, `actionIdx 1` = decrease, step 10: inferred) |
+| anything else | listed in `report.txt` with the reason, not converted |
+
+Icons: OpenDeck stretches every picture to a square canvas, so a non-square icon is wrapped into a square SVG that
+keeps its proportions; transparent icons are drawn on black.
+
+How OpenDeck keeps profiles (from its sources):
+
+- A device has one file per profile, `%APPDATA%\opendeck\profiles\<device>\<Name>.json` (subfolders become `folder/Name`);
+  the profile id is the file name. The selected one is `profiles\<device>.json` = `{"selected_profile": "<Name>"}`;
+  if that name has no file, an arbitrary profile is taken. There are no pages: a second page is a second profile.
+- Keys per file: `keys` (18 for this board), the key's own icons live in `images\<device>\<Name>\Keypad.<n>.0\`.
+- Switching: the **Switch Profile** action (`{"profile": "<Name>"}`), or automatically per application:
+  `%APPDATA%\opendeck\applications.json` = `{"<app name>": {"<device>": "<Name>"}, "opendeck_default": {"<device>": "<Name>"}}`.
+  `opendeck_default` applies whenever the focused application changes and has no entry of its own: that is the
+  StreamDock "all applications" (`AppIdentifier "*"`) profile. Consequence: after Scene Shift to a second profile,
+  the next change of the focused window brings the default one back.
+- OpenDeck keeps profiles in memory and writes them back every 30 s, so files are replaced only while it is stopped.
+
+To apply the converted files (do not do this while OpenDeck runs):
+
+1. Quit OpenDeck from its tray icon (a hard kill can lose the last 30 s of edits) and copy
+   `%APPDATA%\opendeck\profiles` and `applications.json` somewhere as a backup.
+2. Copy the contents of the output dir into `%APPDATA%\opendeck\`: `profiles\<device>\*.json`, `profiles\<device>.json`,
+   `images\<device>\...`, and `applications.json` (merge by hand if it is not empty). Install the plugins the profiles
+   refer to first (this plugin and the starter pack).
+3. An existing `Default.json` stays a profile of its own; remove it once the converted ones work.
+4. Start OpenDeck and check `report.txt` against the board.
+
 ## License
 
 This project is part of the StreamDock Plugin SDK.

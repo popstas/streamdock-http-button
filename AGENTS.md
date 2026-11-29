@@ -127,6 +127,7 @@ streamdock-http-button/
 - `opendeck/pi.html` + `pi.mjs` — свойство-инспектор (imageUrl, actionUrl, updateInterval, title).
 - `opendeck/manifest.mjs`, `opendeck/profile.mjs` — manifest.json и ключи профиля OpenDeck (`script/opendeck-profile.mjs`).
 - `npm test` — vitest; `npm run build:opendeck` — `dist-opendeck/pro.popstas.httpbutton.sdPlugin`.
+- `script/streamdock-to-opendeck.mjs` + `opendeck/convert/` — конвертер профилей StreamDock → OpenDeck (маппинг действий, список «не перенесено»); порядок применения — в README.
 - Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--reload` перезапускает плагин, `--restart` — OpenDeck).
 
 ### Формат MD файла
