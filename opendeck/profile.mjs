@@ -5,6 +5,9 @@
 // carries a full copy of its action, with paths relative to the OpenDeck
 // config dir and slash-separated. Hand-writing that is error-prone, so this
 // module produces it and the tests pin the shape.
+import { buildClaudeWtManifest, SLOT_ACTION } from './claude-wt-manifest.mjs';
+import { PLUGIN_DIR as CLAUDE_WT_DIR } from './lib/claude-wt/ids.mjs';
+import { normalizeSettings as normalizeSlotSettings } from './lib/claude-wt/settings.mjs';
 import { PLUGIN_DIR } from './lib/ids.mjs';
 import { DEFAULT_UPDATE_INTERVAL, normalizeSettings } from './lib/settings.mjs';
 import { buildManifest, IMAGE_BUTTON_ACTION } from './manifest.mjs';
@@ -121,6 +124,59 @@ export function buildKey(keyPosition, settings) {
     actionUuid: IMAGE_BUTTON_ACTION.UUID,
     settings: normalizeSettings(settings)
   });
+}
+
+/**
+ * "Claude session slot" key of the claude-wt plugin.
+ *
+ * @param {number} keyPosition 0..17, see {@link position}
+ * @param {{ slot: number, managerUrl: string }} settings
+ * @param {{ image?: string, text?: string }} [state]
+ */
+export function buildSlotKey(keyPosition, settings, state) {
+  return buildActionInstance({
+    position: keyPosition,
+    pluginDir: CLAUDE_WT_DIR,
+    pluginManifest: buildClaudeWtManifest(),
+    actionUuid: SLOT_ACTION.UUID,
+    settings: normalizeSlotSettings(settings),
+    state
+  });
+}
+
+/**
+ * imageButton settings -> settings of the claude-wt action, or null when the
+ * key is not a claude-wt slot. Both URLs must be of the same slot: a key with
+ * the slot's picture but another press (or none) is somebody's own idea.
+ *
+ * @param {{ imageUrl?: unknown, actionUrl?: unknown } | undefined} settings
+ */
+export function slotKeySettings(settings) {
+  const match = /^(https?:\/\/[^/]+)\/claude-wt\/slot\/([1-9]\d*)\.svg$/.exec(String(settings?.imageUrl ?? ''));
+  if (!match) return null;
+  const [, managerUrl, slot] = match;
+  if (settings.actionUrl !== `${managerUrl}/claude-wt/slot/${slot}/press`) return null;
+  return { slot: Number(slot), managerUrl };
+}
+
+/**
+ * Moves the claude-wt slot keys of a profile from imageButton to the claude-wt
+ * plugin. They are built anew: the old `states` point to files of httpbutton
+ * and to the picture it drew last. Everything else stays as it was.
+ *
+ * @template {{ keys?: any[] }} T
+ * @param {T} profile
+ * @returns {{ profile: T, migrated: { position: number, slot: number }[] }}
+ */
+export function migrateSlotKeys(profile) {
+  const migrated = [];
+  const keys = (profile.keys ?? []).map((key, keyPosition) => {
+    const settings = key?.action?.uuid === IMAGE_BUTTON_ACTION.UUID ? slotKeySettings(key.settings) : null;
+    if (!settings) return key;
+    migrated.push({ position: keyPosition, slot: settings.slot });
+    return buildSlotKey(keyPosition, settings);
+  });
+  return { profile: { ...profile, keys }, migrated };
 }
 
 /**

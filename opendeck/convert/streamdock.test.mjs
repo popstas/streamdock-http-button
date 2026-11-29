@@ -30,6 +30,20 @@ describe('profileNames', () => {
   });
 });
 
+describe('imageButton on a claude-wt slot', () => {
+  const base = 'http://host.test:9722/claude-wt/slot/2';
+  const settings = { imageUrl: `${base}.svg`, actionUrl: `${base}/press`, imageName: 'slot2', title: '', updateInterval: 60000 };
+  const [key] = only(
+    convert([{ manifest: pcManifest('Main', 'AAA', { '0,0': action('pro.popstas.httpbutton.imageButton', settings) }) }])
+  );
+
+  it('becomes a key of the claude-wt plugin', () => {
+    expect(key.action.plugin).toBe('pro.popstas.claude-wt.sdPlugin');
+    expect(key.action.uuid).toBe('pro.popstas.claude-wt.slot');
+    expect(key.settings).toEqual({ slot: 2, managerUrl: 'http://host.test:9722' });
+  });
+});
+
 describe('imageButton', () => {
   const result = convert([
     {
