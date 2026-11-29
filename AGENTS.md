@@ -117,8 +117,8 @@ streamdock-http-button/
 
 ### OpenDeck-сборка
 
-Рядом с StreamDock-плагином лежит отдельный маленький плагин для OpenDeck (`opendeck/`, обычный ESM под node, без
-сборщика): только действие `imageButton`. Почему не та же сборка: webview OpenDeck не прочитает картинку со слотового
+Рядом с StreamDock-плагином лежат два отдельных маленьких плагина для OpenDeck (`opendeck/`, обычный ESM под node, без
+сборщика): `pro.popstas.httpbutton` (только действие `imageButton`) и `pro.popstas.claude-wt` (слоты сессий claude-wt). Почему не та же сборка: webview OpenDeck не прочитает картинку со слотового
 сервера (нет CORS), порт приходит числом, id плагина там — имя папки `...sdPlugin`, а к путям картинок OpenDeck сам
 дописывает `.png`.
 
@@ -126,9 +126,17 @@ streamdock-http-button/
   эффектов, всё внедряется — тестируется без доски).
 - `opendeck/pi.html` + `pi.mjs` — свойство-инспектор (imageUrl, actionUrl, updateInterval, title).
 - `opendeck/manifest.mjs`, `opendeck/profile.mjs` — manifest.json и ключи профиля OpenDeck (`script/opendeck-profile.mjs`).
-- `npm test` — vitest; `npm run build:opendeck` — `dist-opendeck/pro.popstas.httpbutton.sdPlugin`.
+- `opendeck/claude-wt-*` и `opendeck/lib/claude-wt/` — плагин `pro.popstas.claude-wt`: один опрос
+  `GET /claude-wt/slots` на все клавиши, нажатие с версией, метка «устарело». Что показывает клавиша — чистая функция
+  `keyPicture` в `picture.mjs` (сюда же встанет режим ответов на вопросы); опрос и нажатия — `controller.mjs`.
+  Id и версия — `lib/claude-wt/ids.mjs`, с `src/manifest.cjs` не связаны. Спека — `docs/superpowers/specs/`.
+- `npm test` — vitest (e2e claude-wt идёт ~17 с: ждёт метку в реальном времени и гоняет собранный плагин);
+  `npm run build:opendeck` — оба плагина в `dist-opendeck/<uuid>.sdPlugin`. Файл в сборке лежит по тому же пути, что в
+  `opendeck/`. Всё из корня `opendeck/lib/` едет в httpbutton; общие файлы для claude-wt перечислены в
+  `script/build-opendeck.mjs` поимённо — новый импорт добавлять и туда.
+- `script/opendeck-profile.mjs --migrate-slots` — перевод слотов профиля с `imageButton` на claude-wt; порядок — в README.
 - `script/streamdock-to-opendeck.mjs` + `opendeck/convert/` — конвертер профилей StreamDock → OpenDeck (маппинг действий, список «не перенесено»); порядок применения — в README.
-- Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--reload` перезапускает плагин, `--restart` — OpenDeck).
+- Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--plugin httpbutton|claude-wt`, по умолчанию httpbutton; `--reload` перезапускает плагин, `--restart` — OpenDeck).
 
 ### Формат MD файла
 
