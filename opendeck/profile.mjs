@@ -7,7 +7,7 @@
 // module produces it and the tests pin the shape.
 import { PLUGIN_DIR } from './lib/ids.mjs';
 import { DEFAULT_UPDATE_INTERVAL, normalizeSettings } from './lib/settings.mjs';
-import { DEFAULT_IMAGE, ICON, IMAGE_BUTTON_ACTION, PI_PATH } from './manifest.mjs';
+import { buildManifest, IMAGE_BUTTON_ACTION } from './manifest.mjs';
 
 /** The Mirabox HSV293S registers with OpenDeck as 3 rows x 6 columns. */
 export const COLUMNS = 6;
@@ -17,62 +17,110 @@ export const KEY_COUNT = COLUMNS * ROWS;
 /** Position of a key: index = row * 6 + column. */
 export const position = (row, column) => row * COLUMNS + column;
 
-const pluginPath = (file) => `plugins/${PLUGIN_DIR}/${file}`;
+/** Path inside a plugin folder as OpenDeck stores it: relative to its config dir, slashes. */
+const pluginPath = (pluginDir, file) => `plugins/${pluginDir}/${file}`;
 
-/** Disk form of the action's single state, defaults taken from OpenDeck's ActionState. */
-function diskState() {
-  const manifestState = IMAGE_BUTTON_ACTION.States[0];
+/** OpenDeck appends the extension to manifest image paths itself (convert_icon); the profile stores the result. */
+const withPng = (file) => `${file}.png`;
+
+const toSize = (value, fallback) => {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+};
+
+/**
+ * Disk form of an action state (ActionState in src-tauri/src/shared.rs), defaults
+ * taken from OpenDeck's Default impl, manifest keys mapped as its serde aliases do.
+ *
+ * @param {string} pluginDir
+ * @param {string} iconPath already converted action icon, used for "actionDefaultImage"
+ * @param {Record<string, unknown>} [manifestState]
+ * @param {{ image?: string, text?: string }} [override] per-key image (file name inside the key's image folder) and title
+ */
+export function diskState(pluginDir, iconPath, manifestState = {}, override = {}) {
+  const manifestImage = typeof manifestState.Image === 'string' ? manifestState.Image : 'actionDefaultImage';
   return {
-    image: pluginPath(`${DEFAULT_IMAGE}.png`),
+    image:
+      override.image ?? (manifestImage === 'actionDefaultImage' ? iconPath : pluginPath(pluginDir, withPng(manifestImage))),
     image_override: null,
     image_scale: 100,
     background_colour: '#000000',
-    name: '',
-    text: '',
+    name: manifestState.Name ?? '',
+    text: override.text ?? manifestState.Title ?? '',
     text_override: null,
-    show: manifestState.ShowTitle,
-    colour: '#FFFFFF',
+    show: manifestState.ShowTitle ?? true,
+    colour: manifestState.TitleColor ?? '#FFFFFF',
     stroke_colour: '#000000',
-    alignment: manifestState.TitleAlignment,
-    family: 'Liberation Sans',
-    style: 'Regular',
-    size: manifestState.FontSize,
+    alignment: manifestState.TitleAlignment ?? 'middle',
+    family: manifestState.FontFamily ?? 'Liberation Sans',
+    style: manifestState.FontStyle ?? 'Regular',
+    size: toSize(manifestState.FontSize, 16),
     stroke_size: 3,
-    underline: false
+    underline: manifestState.FontUnderline ?? false
   };
 }
 
 /**
- * One key entry (`DiskActionInstance`).
+ * One key entry (`DiskActionInstance`) for any plugin action, built from that
+ * plugin's own manifest.json so the stored copy of the action matches what
+ * OpenDeck loaded.
+ *
+ * @param {object} args
+ * @param {number} args.position 0..17, see {@link position}
+ * @param {string} args.pluginDir folder name of the plugin, e.g. `pro.popstas.httpbutton.sdPlugin`
+ * @param {Record<string, any>} args.pluginManifest parsed manifest.json of that plugin
+ * @param {string} args.actionUuid
+ * @param {Record<string, unknown>} [args.settings] stored as is
+ * @param {{ image?: string, text?: string }} [args.state] per-key image file name and title
+ */
+export function buildActionInstance({ position: keyPosition, pluginDir, pluginManifest, actionUuid, settings = {}, state = {} }) {
+  if (!Number.isInteger(keyPosition) || keyPosition < 0 || keyPosition >= KEY_COUNT) {
+    throw new Error(`key position out of range: ${keyPosition}`);
+  }
+  const action = pluginManifest.Actions?.find((candidate) => candidate.UUID === actionUuid);
+  if (!action) throw new Error(`plugin ${pluginDir} has no action ${actionUuid}`);
+
+  const iconPath = pluginPath(pluginDir, withPng(action.Icon ?? ''));
+  const manifestStates = action.States?.length ? action.States : [{}];
+  const inspector = action.PropertyInspectorPath ?? pluginManifest.PropertyInspectorPath;
+
+  return {
+    action: {
+      name: action.Name,
+      uuid: action.UUID,
+      plugin: pluginDir,
+      tooltip: action.Tooltip ?? '',
+      icon: iconPath,
+      disable_automatic_states: action.DisableAutomaticStates ?? false,
+      visible_in_action_list: action.VisibleInActionsList ?? true,
+      supported_in_multi_actions: action.SupportedInMultiActions ?? true,
+      property_inspector: inspector ? pluginPath(pluginDir, inspector) : '',
+      controllers: action.Controllers ?? ['Keypad'],
+      encoder: null,
+      states: manifestStates.map((manifestState) => diskState(pluginDir, iconPath, manifestState))
+    },
+    context: `Keypad.${keyPosition}.0`,
+    states: manifestStates.map((manifestState) => diskState(pluginDir, iconPath, manifestState, state)),
+    current_state: 0,
+    settings,
+    children: null
+  };
+}
+
+/**
+ * imageButton key of this plugin.
  *
  * @param {number} keyPosition 0..17, see {@link position}
  * @param {Record<string, unknown>} settings action settings (normalised here)
  */
 export function buildKey(keyPosition, settings) {
-  if (!Number.isInteger(keyPosition) || keyPosition < 0 || keyPosition >= KEY_COUNT) {
-    throw new Error(`key position out of range: ${keyPosition}`);
-  }
-  return {
-    action: {
-      name: IMAGE_BUTTON_ACTION.Name,
-      uuid: IMAGE_BUTTON_ACTION.UUID,
-      plugin: PLUGIN_DIR,
-      tooltip: IMAGE_BUTTON_ACTION.Tooltip,
-      icon: pluginPath(`${ICON}.png`),
-      disable_automatic_states: false,
-      visible_in_action_list: true,
-      supported_in_multi_actions: IMAGE_BUTTON_ACTION.SupportedInMultiActions,
-      property_inspector: pluginPath(PI_PATH),
-      controllers: IMAGE_BUTTON_ACTION.Controllers,
-      encoder: null,
-      states: [diskState()]
-    },
-    context: `Keypad.${keyPosition}.0`,
-    states: [diskState()],
-    current_state: 0,
-    settings: normalizeSettings(settings),
-    children: null
-  };
+  return buildActionInstance({
+    position: keyPosition,
+    pluginDir: PLUGIN_DIR,
+    pluginManifest: buildManifest(),
+    actionUuid: IMAGE_BUTTON_ACTION.UUID,
+    settings: normalizeSettings(settings)
+  });
 }
 
 /**
