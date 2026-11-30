@@ -562,7 +562,7 @@ describe('claude-wt answers controller', () => {
       await appearAll();
       const gets = manager.gets().length;
       const results = holdResults('v1');
-      answerPresses(queued('v2', '2a', '2b'));
+      answerPresses(queued('v2', '2a', '2b'), { status: 409, body: BACK });
       await press(2);
       manager.frame = BACK;
       const poll = holdNext();
@@ -578,6 +578,7 @@ describe('claude-wt answers controller', () => {
       expect(manager.gets()).toHaveLength(gets + 1);
       await press(1);
       expect(manager.posts().at(-1).url).toBe(pressUrl(1, 'v1-back'));
+      expect(alerts()).toHaveLength(1);
     });
 
     it('dropped: no alert, one poll', async () => {
