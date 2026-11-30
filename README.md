@@ -206,7 +206,7 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
   `If-None-Match`, timeout 1.5 s, only while at least one key is on screen. `setImage` goes only to keys whose
   picture changed. A key that comes back (profile switch) is drawn from memory.
 - `keyUp` sends `POST /claude-wt/slot/N/press?v=<version of the last received poll>`. `409` (the manager no longer
-  knows that version, nothing was raised): the slots are re-read at once. `429`: ignored. Other failures show
+  knows that version, nothing was raised): the slots are re-read at once, the press is never repeated. `429`: ignored. Other failures show
   OpenDeck's alert. Without a known version nothing is sent.
 - No successful answer for about 10 s: the last picture is dimmed and gets an amber "устарело" strip. The first
   successful answer (`304` too) removes it. An HTTP error or an unreadable answer counts as no answer.
@@ -238,7 +238,8 @@ Order for moving the slot keys of "Windows Controller" from `imageButton`:
    # moved 5 keys: 1 -> slot 5, 4 -> slot 4, 8 -> slot 3, 12 -> slot 2, 15 -> slot 1
    ```
 
-   Stop if the list differs. Only `imageButton` keys whose `imageUrl` and `actionUrl` are both
+   Stop if the list differs. All five keys move at once, never some of them: the plugin's poll refreshes the
+   manager's latest snapshot, and an old key, which presses without `v`, could raise a window it does not show. Only `imageButton` keys whose `imageUrl` and `actionUrl` are both
    `.../claude-wt/slot/N` of the same slot are moved, at any position; every other key stays as it was.
    With nothing to move the script exits with 1 and writes nothing.
 6. Start OpenDeck and check the board and the plugin log (`registered`, then a `version ...` line).
