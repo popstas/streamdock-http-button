@@ -1,6 +1,5 @@
-// What a key shows, as a pure function of its settings and of what is known
-// about the manager. A new mode of the keys (answers to a question) is another
-// branch of keyPicture; the poll and the drawing do not change.
+// What a slot key shows, as a pure function of its settings and of what is
+// known about the manager. Answer keys have their own rules, see answers.mjs.
 
 /**
  * @typedef {{ version: string, count: number, slots: Map<number, string> }} Snapshot one answer of GET /claude-wt/slots

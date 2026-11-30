@@ -1,4 +1,10 @@
 export const DEFAULT_MANAGER_URL = 'http://127.0.0.1:9722';
+/** Numbers of the answer keys; the manager always sends all of them. */
+export const ANSWER_KEYS = [1, 2, 3, 4];
+
+const asObject = (raw) => (raw && typeof raw === 'object' ? /** @type {Record<string, unknown>} */ (raw) : {});
+
+const normalizeManagerUrl = (raw) => (typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '') || DEFAULT_MANAGER_URL;
 
 /**
  * Settings of a "Claude session slot" key. Also turns the inspector's form
@@ -8,11 +14,25 @@ export const DEFAULT_MANAGER_URL = 'http://127.0.0.1:9722';
  * @returns {{ slot: number, managerUrl: string }}
  */
 export function normalizeSettings(raw) {
-  const source = raw && typeof raw === 'object' ? /** @type {Record<string, unknown>} */ (raw) : {};
+  const source = asObject(raw);
   const slot = Number(source.slot);
-  const url = typeof source.managerUrl === 'string' ? source.managerUrl.trim().replace(/\/+$/, '') : '';
   return {
     slot: Number.isInteger(slot) && slot > 0 ? slot : 1,
-    managerUrl: url || DEFAULT_MANAGER_URL
+    managerUrl: normalizeManagerUrl(source.managerUrl)
+  };
+}
+
+/**
+ * The same for a "Claude answer" key.
+ *
+ * @param {unknown} raw
+ * @returns {{ key: number, managerUrl: string }}
+ */
+export function normalizeAnswerSettings(raw) {
+  const source = asObject(raw);
+  const key = Number(source.key);
+  return {
+    key: ANSWER_KEYS.includes(key) ? key : 1,
+    managerUrl: normalizeManagerUrl(source.managerUrl)
   };
 }

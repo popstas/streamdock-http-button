@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_MANAGER_URL, normalizeSettings } from './settings.mjs';
+import { DEFAULT_MANAGER_URL, normalizeAnswerSettings, normalizeSettings } from './settings.mjs';
 
 describe('claude-wt settings', () => {
   it('gives a fresh key the first slot of the local manager', () => {
@@ -22,5 +22,20 @@ describe('claude-wt settings', () => {
 
   it('keeps an unusable address as typed instead of silently polling another manager', () => {
     expect(normalizeSettings({ managerUrl: 'nb:9722' }).managerUrl).toBe('nb:9722');
+  });
+});
+
+describe('claude-wt answer key settings', () => {
+  it('gives a fresh key number 1 of the local manager', () => {
+    expect(normalizeAnswerSettings(undefined)).toEqual({ key: 1, managerUrl: DEFAULT_MANAGER_URL });
+  });
+
+  it('takes keys 1-4 from a number or from form text, and the address like a slot does', () => {
+    expect(normalizeAnswerSettings({ key: 4, managerUrl: ' http://host.test:1// ' })).toEqual({ key: 4, managerUrl: 'http://host.test:1' });
+    expect(normalizeAnswerSettings({ key: ' 2 ' }).key).toBe(2);
+  });
+
+  it.each([[0], [5], [-1], [1.5], ['x'], [''], [null]])('falls back to key 1 for %j', (key) => {
+    expect(normalizeAnswerSettings({ key }).key).toBe(1);
   });
 });

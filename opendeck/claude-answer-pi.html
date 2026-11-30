@@ -1,0 +1,35 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Claude answer</title>
+    <style>
+      :root { color-scheme: light dark; font-family: ui-sans-serif, system-ui, sans-serif; font-size: 13px; }
+      body { margin: 0; padding: 12px; background: transparent; }
+      label { display: block; margin: 10px 0 4px; font-weight: 600; }
+      input { box-sizing: border-box; width: 100%; padding: 6px 8px; font: inherit; border-radius: 4px; border: 1px solid #888; background: Canvas; color: CanvasText; }
+      small { display: block; margin-top: 3px; opacity: 0.7; }
+      #status { margin-top: 12px; min-height: 1.2em; opacity: 0.8; }
+    </style>
+    <!-- OpenDeck calls this as soon as the frame is ready, possibly before the module below has run. -->
+    <script>
+      window.connectElgatoStreamDeckSocket = function () {
+        window.__piArgs = arguments;
+        if (window.__piConnect) window.__piConnect.apply(null, arguments);
+      };
+    </script>
+    <script type="module" src="claude-answer-pi.mjs"></script>
+  </head>
+  <body>
+    <label for="key">Answer key</label>
+    <input id="key" type="number" min="1" max="4" step="1" />
+    <small>1-4: key 1 is option a, key 2 is option b and so on; Enter comes on key 1. A key without an option is blank.</small>
+
+    <label for="managerUrl">Manager address</label>
+    <input id="managerUrl" type="url" placeholder="http://127.0.0.1:9722" spellcheck="false" />
+    <small>windows11-manager. Must run on this machine: it takes answers only from 127.0.0.1 or localhost.</small>
+
+    <div id="status"></div>
+  </body>
+</html>

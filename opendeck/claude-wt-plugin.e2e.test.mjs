@@ -12,10 +12,17 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { WebSocketServer } from 'ws';
 
 const ACTION = 'pro.popstas.claude-wt.slot';
+const ANSWER_ACTION = 'pro.popstas.claude-wt.answer';
 const PLUGIN_DIR = 'pro.popstas.claude-wt.sdPlugin';
+const answerCtx = (key) => `zz-TEST.Default.Keypad.1${key}.0`;
 const ctx = (slot) => `zz-TEST.Default.Keypad.${slot}.0`;
 const svg = (label) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><text>${label}</text></svg>`;
+const BLANK = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128"/></svg>';
+const answerFrame = (version, ...labels) => ({
+  version,
+  keys: [1, 2, 3, 4].map((key) => ({ key, svg: labels[key - 1] ? svg(labels[key - 1]) : BLANK }))
+});
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe('built claude-wt plugin against a fake OpenDeck', () => {
@@ -30,13 +37,32 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
   beforeEach(async () => {
     received = [];
     manager = { version: 'v1', labels: ['a', 'b'], known: ['v1'], hang: false, statuses: [], presses: [] };
+    // `down` is a status for GET; `hang` makes only GET of the answers hang.
+    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null } });
     // Like windows11-manager by the spec: quoted ETag, 304 without a body, 409
     // for an unknown version, no CORS headers.
     server = createServer((req, res) => {
       if (manager.hang) return; // accepts the request and never answers
       const url = new URL(req.url, 'http://localhost');
       const press = url.pathname.match(/^\/claude-wt\/slot\/(\d+)\/press$/);
-      if (req.method === 'GET' && url.pathname === '/claude-wt/slots') {
+      const { answers } = manager;
+      const answerPress = url.pathname.match(/^\/claude-wt\/answers\/(\d+)\/press$/);
+      if (req.method === 'GET' && url.pathname === '/claude-wt/answers') {
+        answers.gets++;
+        if (answers.hang) return;
+        if (answers.down) return res.writeHead(answers.down).end();
+        const etag = `"${answers.frame.version}"`;
+        if (req.headers['if-none-match'] === etag) return res.writeHead(304, { etag, 'cache-control': 'no-store' }).end();
+        res.writeHead(200, { etag, 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.end(JSON.stringify(answers.frame));
+      } else if (req.method === 'POST' && answerPress) {
+        const version = url.searchParams.get('v');
+        const status = version === answers.frame.version ? 200 : 409;
+        answers.presses.push({ key: Number(answerPress[1]), version, status });
+        if (status === 200) Object.assign(answers, answers.next);
+        res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(answers.frame));
+      } else if (req.method === 'GET' && url.pathname === '/claude-wt/slots') {
+        if (manager.slotsDown) return res.writeHead(manager.slotsDown).end();
         const etag = `"${manager.version}"`;
         const status = req.headers['if-none-match'] === etag ? 304 : 200;
         manager.statuses.push(status);
@@ -81,21 +107,28 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     }
     throw new Error(`timeout waiting for ${check}; got ${JSON.stringify(received)}`);
   };
-  const pictures = (slot) =>
+  const picturesOf = (context) =>
     received
-      .filter((message) => message.event === 'setImage' && message.context === ctx(slot))
+      .filter((message) => message.event === 'setImage' && message.context === context)
       .map((message) => Buffer.from(message.payload.image.replace('data:image/svg+xml;base64,', ''), 'base64').toString());
-  const emit = (event, slot, settings = {}) =>
+  const pictures = (slot) => picturesOf(ctx(slot));
+  const answerPictures = (key) => picturesOf(answerCtx(key));
+  const emitTo = (action, context, event, column, settings) =>
     socket.send(
       JSON.stringify({
         event,
-        action: ACTION,
-        context: ctx(slot),
+        action,
+        context,
         device: 'zz-TEST',
-        payload: { settings, coordinates: { row: 0, column: slot }, controller: 'Keypad', state: 0, isInMultiAction: false }
+        payload: { settings, coordinates: { row: 0, column }, controller: 'Keypad', state: 0, isInMultiAction: false }
       })
     );
-  const appear = (slot) => emit('willAppear', slot, { slot, managerUrl: `http://127.0.0.1:${server.address().port}` });
+  const emit = (event, slot, settings = {}) => emitTo(ACTION, ctx(slot), event, slot, settings);
+  const emitAnswer = (event, key, settings = {}) => emitTo(ANSWER_ACTION, answerCtx(key), event, key, settings);
+  const pushAnswer = (key) => ['keyDown', 'keyUp'].forEach((event) => emitAnswer(event, key));
+  const managerUrl = () => `http://127.0.0.1:${server.address().port}`;
+  const appear = (slot) => emit('willAppear', slot, { slot, managerUrl: managerUrl() });
+  const appearAnswers = () => [1, 2, 3, 4].forEach((key) => emitAnswer('willAppear', key, { key, managerUrl: managerUrl() }));
   const registered = () => until(() => received.find((message) => message.event === 'registerPlugin'));
 
   it('polls once for all keys, redraws what changed, presses by version and exits with OpenDeck', async () => {
@@ -163,4 +196,54 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     await until(() => pictures(1).length === 3);
     expect(pictures(1)[2]).toBe(svg('a'));
   }, 30000);
+
+  it('serves slots and answers together, and shows the next question from the press itself', async () => {
+    manager.answers.frame = answerFrame('a1', '1a', '1b');
+    await registered();
+    [1, 2].forEach(appear);
+    appearAnswers();
+    await until(() => pictures(2).length && answerPictures(4).length);
+    expect([1, 2].map(pictures)).toEqual([[svg('a')], [svg('b')]]);
+    expect([1, 2, 3, 4].map(answerPictures)).toEqual([[svg('1a')], [svg('1b')], [BLANK], [BLANK]]);
+    expect(manager.answers.gets).toBe(1);
+
+    // From the press on, polls of the answers hang: only its answer can bring the question.
+    manager.answers.next = { frame: answerFrame('a2', '2a', '2b', '2c'), hang: true };
+    pushAnswer(4); // blank
+    pushAnswer(2);
+    pushAnswer(1); // the first press is not answered yet
+    await until(() => answerPictures(3).length === 2);
+    expect([1, 2, 3, 4].map((key) => answerPictures(key).at(-1))).toEqual([svg('2a'), svg('2b'), svg('2c'), BLANK]);
+    expect(manager.answers.presses).toEqual([{ key: 2, version: 'a1', status: 200 }]);
+
+    // The next press goes with the new version, the slots still work.
+    manager.answers.next = { frame: answerFrame('a3', 'Enter') };
+    pushAnswer(3);
+    await until(() => answerPictures(1).at(-1) === svg('Enter'));
+    expect(manager.answers.presses.at(-1)).toEqual({ key: 3, version: 'a2', status: 200 });
+    emit('keyUp', 1);
+    await until(() => manager.presses.length);
+    expect(manager.presses).toEqual([{ slot: 1, version: 'v1', status: 200 }]);
+    expect(received.some((message) => message.event === 'showAlert')).toBe(false);
+  }, 20000);
+
+  it('keeps one poll working while the other one fails', async () => {
+    manager.answers.down = 500;
+    await registered();
+    appear(1);
+    appearAnswers();
+    await until(() => pictures(1).length);
+    Object.assign(manager, { version: 'v2', labels: ['A'] });
+    await until(() => pictures(1).length === 2);
+    expect(pictures(1)[1]).toBe(svg('A'));
+    expect(answerPictures(1)).toEqual([]);
+
+    manager.slotsDown = 500;
+    Object.assign(manager.answers, { frame: answerFrame('a1', '1a', '1b'), down: 0 });
+    await until(() => answerPictures(1).length);
+    expect(answerPictures(1)).toEqual([svg('1a')]);
+    manager.answers.frame = answerFrame('a2', '2a', '2b');
+    await until(() => answerPictures(1).length === 2);
+    expect(pictures(1)).toHaveLength(2);
+  }, 20000);
 });

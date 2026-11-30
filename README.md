@@ -159,7 +159,7 @@ The plugin detects these parameters and automatically establishes a WebSocket co
 | Plugin | Action | For |
 |---|---|---|
 | `pro.popstas.httpbutton` | Image Button (`imageButton`) | any picture URL + any POST URL, each key polls on its own |
-| `pro.popstas.claude-wt` | Claude session slot (`slot`) | claude-wt session slots of windows11-manager, see [below](#claude-wt-plugin) |
+| `pro.popstas.claude-wt` | Claude session slot (`slot`), Claude answer (`answer`) | claude-wt session slots and answers to agents' questions, both served by windows11-manager, see [below](#claude-wt-plugin) |
 
 The same `imageButton` also exists as a plugin for [OpenDeck](https://github.com/nekename/OpenDeck) (Elgato-SDK
 host that drives Mirabox/Ajazz boards). It lives in `opendeck/` and is a separate, small plugin: only the
@@ -213,6 +213,50 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
 - A slot above `count` is a blank key, its press does nothing.
 - Log: `%LOCALAPPDATA%\opendeck\logs\plugins\pro.popstas.claude-wt.sdPlugin.log`. Every new version is a line with
   the time and the redrawn slots (`version ..., setImage for slots: 2`), which is what the latency is measured by.
+
+#### Answer keys
+
+Four "Claude answer" keys show the options of the current question of the agent in the active window (`1a 1b 1c 1d`),
+question by question, then Enter on key 1. A press makes the manager type the option (`1a `) into the terminal.
+Spec: `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`. Key settings: `key` (1-4) and `managerUrl`
+(same default). It needs a windows11-manager that serves `/claude-wt/answers`, which answers only to requests from its
+own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the keys go blank after about 10 s.
+
+- Their own poll, `GET /claude-wt/answers`, works like the one of the slots and is independent of it: a failure of one
+  does not affect the other.
+- A press counts only if the key shows the same picture of the same version on `keyDown` and on `keyUp`. Otherwise a
+  push that began on `1a` and ended on Enter would send Enter. A dropped press is a line in the log.
+- `keyUp` sends `POST /claude-wt/answers/K/press?v=<version>` without a body: what to type is up to the manager. Until it
+  is answered (timeout 10 s), other presses on keys of this manager are dropped. So is a press on a blank key (a picture
+  without `<text`).
+- The answer to a press carries the new keys, also on `409` and `500`. They are drawn at once, and polls started before
+  that are dropped, so the previous question does not come back.
+- OpenDeck's alert: the manager gave a reason for refusing, answered `500`, gave an unreadable answer or none. A `409` without a
+  reason (an outdated or a repeated press) only updates the keys.
+- No successful answer for about 10 s (the same limit as on slots): the keys go blank, nothing is sent. The first
+  successful answer (`304` too) brings the pictures back.
+- Log: `press of key 2 answered 200, setImage for keys: 1, 2, 3 in 120 ms`, the time from `keyUp` to `setImage`.
+
+#### Adding the answer keys to a profile
+
+Deploy the manager and the plugin first, then:
+
+1. Wait 31 s after the last edit in OpenDeck and quit it from the tray icon. **It must stay stopped until step 4.**
+2. Back up the live profile next to it, under a name that does not end in `.json` (as below).
+3. Convert a copy of the **live** file and put the result in its place:
+
+   ```bash
+   npm run opendeck:profile -- --add-answers --base "Windows Controller.json" --out answers.json
+   # added 4 answer keys: 0 -> key 1, 1 -> key 2, 2 -> key 3, 3 -> key 4
+   ```
+
+   Other places: `--answer-positions 12,13,14,15` (four different positions 0-17, for keys 1-4 in this order). An
+   occupied position is an error with its number, and nothing is written; `--positions` is not accepted here. Every other key stays as it was. A second
+   run writes the same profile. `--base` is never changed, and `--out` must be another file. Not together
+   with `--migrate-slots`.
+4. Start OpenDeck and check the board and the plugin log.
+
+Rollback: quit OpenDeck, put the backup back, start it.
 
 #### Deploying and moving the profile
 

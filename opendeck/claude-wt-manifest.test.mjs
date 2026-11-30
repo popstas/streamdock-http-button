@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { buildClaudeWtManifest, SLOT_ACTION } from './claude-wt-manifest.mjs';
-import { ACTION_UUID, PLUGIN_DIR, PLUGIN_UUID } from './lib/claude-wt/ids.mjs';
+import { ANSWER_ACTION, buildClaudeWtManifest, SLOT_ACTION } from './claude-wt-manifest.mjs';
+import { ACTION_UUID, ANSWER_ACTION_UUID, PLUGIN_DIR, PLUGIN_UUID } from './lib/claude-wt/ids.mjs';
 import * as httpbutton from './lib/ids.mjs';
 
 describe('claude-wt manifest', () => {
@@ -10,6 +10,7 @@ describe('claude-wt manifest', () => {
   it('pins the ids, which differ from those of httpbutton', () => {
     expect(PLUGIN_UUID).toBe('pro.popstas.claude-wt');
     expect(ACTION_UUID).toBe('pro.popstas.claude-wt.slot');
+    expect(ANSWER_ACTION_UUID).toBe('pro.popstas.claude-wt.answer');
     expect(PLUGIN_DIR).toBe('pro.popstas.claude-wt.sdPlugin');
     expect(PLUGIN_DIR).not.toBe(httpbutton.PLUGIN_DIR);
   });
@@ -23,15 +24,22 @@ describe('claude-wt manifest', () => {
     expect(manifest.CodePath).toMatch(/\.mjs$/); // started under node
   });
 
-  it('declares the "Claude session slot" key action', () => {
-    expect(manifest.Actions).toEqual([SLOT_ACTION]);
+  it('declares two key actions, the slot first', () => {
+    expect(manifest.Version).toBe('1.1.0');
+    expect(manifest.Actions).toEqual([SLOT_ACTION, ANSWER_ACTION]);
     expect(SLOT_ACTION.Name).toBe('Claude session slot');
     expect(SLOT_ACTION.UUID).toBe(ACTION_UUID);
     expect(SLOT_ACTION.Controllers).toEqual(['Keypad']);
+    expect(SLOT_ACTION.PropertyInspectorPath).toBe('claude-wt-pi.html');
+    expect(ANSWER_ACTION.Name).toBe('Claude answer');
+    expect(ANSWER_ACTION.UUID).toBe(ANSWER_ACTION_UUID);
+    expect(ANSWER_ACTION.Controllers).toEqual(['Keypad']);
+    expect(ANSWER_ACTION.PropertyInspectorPath).toBe('claude-answer-pi.html');
   });
 
   it('writes image paths without an extension: OpenDeck appends .png itself', () => {
-    for (const path of [manifest.Icon, manifest.CategoryIcon, SLOT_ACTION.Icon, SLOT_ACTION.States[0].Image]) {
+    const images = manifest.Actions.flatMap((action) => [action.Icon, action.States[0].Image]);
+    for (const path of [manifest.Icon, manifest.CategoryIcon, ...images]) {
       expect(path).not.toMatch(/\.(png|svg)$/);
     }
   });

@@ -1,10 +1,12 @@
-// OpenDeck plugin pro.popstas.claude-wt: claude-wt session slots on keys.
+// OpenDeck plugin pro.popstas.claude-wt: claude-wt session slots and answers to
+// an agent's questions on keys.
 //
 // Runs under node (>= 20) for the same reason as plugin.mjs: windows11-manager
 // answers without CORS headers, so a webview could not read the slots.
 import { parseArgs } from './lib/args.mjs';
+import { createAnswersController } from './lib/claude-wt/answers.mjs';
 import { createSlotController } from './lib/claude-wt/controller.mjs';
-import { ACTION_UUID } from './lib/claude-wt/ids.mjs';
+import { ACTION_UUID, ANSWER_ACTION_UUID } from './lib/claude-wt/ids.mjs';
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 
@@ -16,13 +18,15 @@ log(`starting ${pluginUUID} on node ${process.version}, OpenDeck port ${port}`);
 
 const socket = new WebSocket(`ws://127.0.0.1:${port}`);
 
-const controller = createSlotController({
-  actionUuid: ACTION_UUID,
-  send: (message) => {
-    if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
-  },
-  log
-});
+const send = (message) => {
+  if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
+};
+
+// Each one takes the messages of its own action and has its own polls.
+const controllers = [
+  createSlotController({ actionUuid: ACTION_UUID, send, log }),
+  createAnswersController({ actionUuid: ANSWER_ACTION_UUID, send, log })
+];
 
 socket.addEventListener('open', () => {
   socket.send(JSON.stringify({ event: registerEvent, uuid: pluginUUID }));
@@ -37,14 +41,17 @@ socket.addEventListener('message', (event) => {
     log('unreadable message from OpenDeck:', error);
     return;
   }
-  Promise.resolve(controller.handle(message)).catch((error) => log('handler failed:', error));
+  for (const controller of controllers) {
+    // async: an exception thrown right away must not keep the message from the other one.
+    (async () => controller.handle(message))().catch((error) => log('handler failed:', error));
+  }
 });
 
 // After a hard kill of OpenDeck the process outlives it, and a stale copy
 // would hold the registration the next start needs.
 socket.addEventListener('close', () => {
   log('connection closed, exiting');
-  controller.stopAll();
+  for (const controller of controllers) controller.stopAll();
   process.exit(0);
 });
 socket.addEventListener('error', () => log('socket error'));

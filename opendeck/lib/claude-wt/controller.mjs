@@ -4,12 +4,12 @@ import { normalizeSettings } from './settings.mjs';
 
 export const POLL_INTERVAL_MS = 2000;
 // Shorter than the poll interval: a poll is over before the next one starts.
-const POLL_TIMEOUT_MS = 1500;
+export const POLL_TIMEOUT_MS = 1500;
 // A bit under 10 s: polls come every 2 s, so an exact 10 s would often be
 // missed by a few milliseconds and the mark would come at 12 s.
-const STALE_AFTER_MS = 9000;
+export const STALE_AFTER_MS = 9000;
 // A press raises a window, which takes longer than reading a snapshot.
-const PRESS_TIMEOUT_MS = 10000;
+export const PRESS_TIMEOUT_MS = 10000;
 
 const encoder = new TextEncoder();
 const errorText = (error) => (error instanceof Error ? error.message : String(error));

@@ -2,7 +2,8 @@
 // lives here too, not in src/manifest.cjs.
 export const PLUGIN_UUID = 'pro.popstas.claude-wt';
 export const ACTION_UUID = `${PLUGIN_UUID}.slot`;
-export const VERSION = '1.0.0';
+export const ANSWER_ACTION_UUID = `${PLUGIN_UUID}.answer`;
+export const VERSION = '1.1.0';
 
 // OpenDeck names a plugin by its folder, extension included.
 export const PLUGIN_DIR = `${PLUGIN_UUID}.sdPlugin`;
