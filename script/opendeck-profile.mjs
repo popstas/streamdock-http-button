@@ -15,7 +15,7 @@
 //
 // Keys: index = row * 6 + column. On the HSV293S columns 0-4 hold the 15
 // screens; 5, 11 and 17 are the sixth column.
-import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { addAnswerKeys, buildProfile, KEY_COUNT, migrateSlotKeys, slotSettings } from '../opendeck/profile.mjs';
 
@@ -23,13 +23,13 @@ const { values } = parseArgs({
   options: {
     base: { type: 'string' },
     out: { type: 'string' },
-    positions: { type: 'string', default: '0,1,2,3,4' },
+    positions: { type: 'string' },
     host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '9722' },
     interval: { type: 'string', default: '60000' },
     'migrate-slots': { type: 'boolean', default: false },
     'add-answers': { type: 'boolean', default: false },
-    'answer-positions': { type: 'string', default: '0,1,2,3' }
+    'answer-positions': { type: 'string' }
   }
 });
 
@@ -40,28 +40,38 @@ const output = (profile) => {
   else process.stdout.write(json);
 };
 
+const usage = (message) => {
+  console.error(message);
+  process.exit(2);
+};
+/** Links of both kinds included. */
+const isSameFile = (a, b) => {
+  const [x, y] = [a, b].map((file) => statSync(file, { bigint: true }));
+  return x.dev === y.dev && x.ino === y.ino;
+};
+
+// Without this check a forgotten --add-answers would put imageButton slots on the keys.
+if (values['answer-positions'] && !values['add-answers']) usage('--answer-positions needs --add-answers');
+
 if (values['add-answers']) {
-  const usage = (message) => {
-    console.error(message);
-    process.exit(2);
-  };
   if (values['migrate-slots']) usage('--add-answers and --migrate-slots are separate steps, run one at a time');
   if (!values.base) usage('--add-answers needs --base <profile.json>');
-  if (values.out && existsSync(values.out) && realpathSync.native(values.out) === realpathSync.native(values.base)) {
-    usage('--out is the same file as --base, choose another one');
-  }
+  if (values.positions) usage('--positions is for imageButton slots, answer keys take --answer-positions');
 
   // Number('') is 0, so an empty item would silently become position 0.
-  const positions = values['answer-positions'].split(',').map((item) => (item.trim() ? Number(item) : NaN));
-  let result;
+  const positions = (values['answer-positions'] ?? '0,1,2,3').split(',').map((item) => (item.trim() ? Number(item) : NaN));
+  let added;
   try {
-    result = addAnswerKeys(readProfile(values.base), positions);
+    const result = addAnswerKeys(readProfile(values.base), positions);
+    if (values.out && existsSync(values.out) && isSameFile(values.out, values.base)) {
+      usage('--out is the same file as --base, choose another one');
+    }
+    output(result.profile);
+    added = result.added;
   } catch (error) {
     console.error(error.message);
     process.exit(1);
   }
-  output(result.profile);
-  const { added } = result;
   console.error(
     added.length
       ? `added ${added.length} answer keys: ${added.map(({ position, key }) => `${position} -> key ${key}`).join(', ')}`
@@ -81,7 +91,7 @@ if (values['add-answers']) {
   // stderr: without --out the profile itself goes to stdout.
   console.error(`moved ${migrated.length} keys: ${migrated.map(({ position, slot }) => `${position} -> slot ${slot}`).join(', ')}`);
 } else {
-  const positions = values.positions.split(',').map((value) => Number(value.trim()));
+  const positions = (values.positions ?? '0,1,2,3,4').split(',').map((value) => Number(value.trim()));
   if (positions.some((p) => !Number.isInteger(p) || p < 0 || p >= KEY_COUNT)) {
     console.error(`--positions must be integers 0..${KEY_COUNT - 1}, got: ${values.positions}`);
     process.exit(2);

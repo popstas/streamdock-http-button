@@ -61,7 +61,11 @@ export function createAnswersController({
   now = Date.now,
   log = () => {}
 }) {
-  /** Visible keys. @type {Map<string, { settings: ReturnType<typeof normalizeAnswerSettings>, lastPicture: string | null }>} */
+  /**
+   * Visible keys. `pushed` is what the key meant when it went down.
+   *
+   * @type {Map<string, { settings: ReturnType<typeof normalizeAnswerSettings>, lastPicture: string | null, pushed?: { picture: string | null, version?: string } | null }>}
+   */
   const keys = new Map();
 
   /**
@@ -186,13 +190,27 @@ export function createAnswersController({
     return updatePolling();
   };
 
+  /** The version too: the same "1a" may belong to another question. */
+  const meaning = (key) => {
+    const manager = managerOf(key);
+    return { picture: keyPicture(manager, key.settings), version: manager.frame?.version };
+  };
+
   const press = async (context) => {
     const pressed = keys.get(context);
     if (!pressed) return;
+    const { pushed } = pressed;
+    pressed.pushed = null;
     const { key } = pressed.settings;
     const manager = managerOf(pressed);
-    const picture = keyPicture(manager, pressed.settings);
+    const { picture, version } = meaning(pressed);
     if (picture === null || isBlank(picture)) return;
+    // Pushed on "1a" and released on Enter must not send Enter. The manager
+    // does not see keyDown, so its pause after a step does not help here.
+    if (!pushed || pushed.picture !== picture || pushed.version !== version) {
+      log(`${manager.url}: press of key ${key} dropped: ${pushed ? 'the key changed while it was held down' : 'no keyDown before it'}`);
+      return;
+    }
     // Dropped, not queued: by the time of the answer the keys mean something
     // else. Set before any await, on the manager: any of its keys counts.
     if (manager.pressing) return;
@@ -200,8 +218,7 @@ export function createAnswersController({
 
     const startedAt = now();
     try {
-      const version = encodeURIComponent(manager.frame.version);
-      const response = await fetchFn(`${manager.url}/claude-wt/answers/${key}/press?v=${version}`, {
+      const response = await fetchFn(`${manager.url}/claude-wt/answers/${key}/press?v=${encodeURIComponent(version)}`, {
         method: 'POST',
         signal: AbortSignal.timeout(PRESS_TIMEOUT_MS)
       });
@@ -246,12 +263,17 @@ export function createAnswersController({
       case 'didReceiveSettings': {
         const key = keys.get(context);
         if (!key) return;
-        return show(context, { ...key, settings: normalizeAnswerSettings(message.payload?.settings) });
+        return show(context, { ...key, pushed: null, settings: normalizeAnswerSettings(message.payload?.settings) });
       }
       case 'willDisappear':
         keys.delete(context);
         updatePolling();
         return;
+      case 'keyDown': {
+        const key = keys.get(context);
+        if (key) key.pushed = meaning(key);
+        return;
+      }
       case 'keyUp':
         return press(context);
       default:

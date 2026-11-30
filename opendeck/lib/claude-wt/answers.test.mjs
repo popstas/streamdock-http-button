@@ -79,7 +79,12 @@ describe('claude-wt answers controller', () => {
   const shown = () => Object.fromEntries(images().map((message) => [message.context.split('.')[3], label(message)]));
   const appear = (n, settings = { key: n }) => controller.handle(event('willAppear', n, settings));
   const appearAll = () => Promise.all([1, 2, 3, 4].map((n) => appear(n)));
-  const press = (n) => controller.handle(event('keyUp', n));
+  const pushDown = (n) => controller.handle(event('keyDown', n));
+  const release = (n) => controller.handle(event('keyUp', n));
+  const press = (n) => {
+    pushDown(n);
+    return release(n);
+  };
   const tick = async (times = 1) => {
     for (let i = 0; i < times; i++) {
       clock += POLL_INTERVAL_MS;
@@ -272,6 +277,80 @@ describe('claude-wt answers controller', () => {
       await press(1);
       expect(timeout.mock.calls).toEqual([[1500], [10000]]);
       timeout.mockRestore();
+    });
+  });
+
+  describe('a key that changes while it is held down', () => {
+    const dropped = () => log.mock.calls.filter(([line]) => line.includes('press of key 1 dropped'));
+
+    it('is not sent when the answer to the previous press made it Enter', async () => {
+      await appearAll();
+      const held = holdNext();
+      const first = press(1);
+      pushDown(1);
+      held.resolve(Response.json(frame('v2', 'Enter')));
+      await first;
+      expect(shown()[1]).toBe('Enter');
+      await release(1);
+      expect(manager.posts()).toHaveLength(1);
+      expect(dropped()).toHaveLength(1);
+      expect(alerts()).toEqual([]);
+
+      await press(1); // a push that began on Enter is meant
+      expect(manager.posts().at(-1).url).toContain('/answers/1/press?v=v2');
+    });
+
+    it.each([
+      ['Enter', frame('v2', 'Enter')],
+      ['the same option of another question', frame('v2', '1a', '1b')]
+    ])('is not sent when a poll made it %s', async (_name, next) => {
+      await appearAll();
+      pushDown(1);
+      manager.frame = next;
+      await tick();
+      await release(1);
+      expect(manager.posts()).toEqual([]);
+      expect(dropped()).toHaveLength(1);
+    });
+
+    it('is not sent when it was blank and came back with the same version', async () => {
+      await appearAll();
+      manager.down = true;
+      await tick(5);
+      pushDown(1);
+      manager.down = false;
+      await tick();
+      expect(shown()[1]).toBe('1a');
+      await release(1);
+      expect(manager.posts()).toEqual([]);
+    });
+
+    it('is sent when polls changed nothing', async () => {
+      await appearAll();
+      pushDown(1);
+      await tick(2);
+      await release(1);
+      expect(manager.posts()).toHaveLength(1);
+    });
+
+    it('needs a keyDown of its own for every keyUp', async () => {
+      await appearAll();
+      await release(1); // e.g. pushed on another profile
+      expect(manager.posts()).toEqual([]);
+      await press(1);
+      await release(1);
+      expect(manager.posts()).toHaveLength(1);
+    });
+
+    it.each([
+      ['comes back', 'willAppear'],
+      ['gets new settings', 'didReceiveSettings']
+    ])('forgets the keyDown when it %s', async (_name, name) => {
+      await appearAll();
+      pushDown(1);
+      await controller.handle(event(name, 1, { key: 1 }));
+      await release(1);
+      expect(manager.posts()).toEqual([]);
     });
   });
 

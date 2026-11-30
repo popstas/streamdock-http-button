@@ -1,6 +1,6 @@
 // claude-wt keys of a profile: moving slots from imageButton, adding answer keys.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -149,6 +149,15 @@ describe('addAnswerKeys', () => {
     expect(before).toEqual(copy);
   });
 
+  // First in the list: foreign settings would pass for those of key 1.
+  it('refuses a key of another plugin on the place of key 1', () => {
+    expect(() => addAnswerKeys(slotProfile(), [16, 1, 2, 3])).toThrow(/\b16\b/);
+  });
+
+  it.each([[{ selected_profile: 'Windows Controller' }], [{ keys: {} }], [null]])('refuses %j, which is not a profile', (profile) => {
+    expect(() => addAnswerKeys(profile)).toThrow('not an OpenDeck profile');
+  });
+
   it('refuses a position held by an answer key with another number', () => {
     const { profile } = addAnswerKeys(slotProfile());
     expect(() => addAnswerKeys(profile, [1, 0, 2, 3])).toThrow(/\b1\b/);
@@ -215,13 +224,36 @@ describe('opendeck-profile.mjs --add-answers', () => {
   it.each([
     ['an occupied position', ['--answer-positions', '0,1,2,16'], '16'],
     ['a missing number, which is not position 0', ['--answer-positions', '1,2,3,'], 'position'],
-    ['--migrate-slots next to it', ['--migrate-slots'], '--migrate-slots']
+    ['--migrate-slots next to it', ['--migrate-slots'], '--migrate-slots'],
+    ['--positions, which belongs to another mode', ['--positions', '12,13,14,15'], '--answer-positions'],
+    ['a folder for --out that does not exist', ['--out', join(tmpdir(), 'no-such-folder-opendeck', 'out.json')], 'ENOENT']
   ])('fails and writes nothing on %s', (_name, args, message) => {
     const { status, stderr } = run('--add-answers', '--base', base, '--out', out, ...args);
     expect(status).toBeGreaterThan(0);
     expect(stderr).toContain(message);
     expect(stderr).not.toContain('    at '); // a message, not a stack
     expect(existsSync(out)).toBe(false);
+  });
+
+  it.each([[[]], [['--migrate-slots']]])('is needed for --answer-positions (with %j)', (args) => {
+    const { status, stderr } = run('--base', base, '--out', out, '--answer-positions', '0,1,2,3', ...args);
+    expect(status).toBe(2);
+    expect(stderr).toContain('--add-answers');
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('says in one line that --base is missing, also when --out exists', () => {
+    writeFileSync(out, 'old');
+    const { status, stderr } = run('--add-answers', '--base', join(dir, 'none.json'), '--out', out);
+    expect(status).toBe(1);
+    expect(stderr).toContain('ENOENT');
+    expect(stderr).not.toContain('    at ');
+    expect(readFileSync(out, 'utf8')).toBe('old');
+  });
+
+  it('refuses to write over --base through a hard link', () => {
+    linkSync(base, out);
+    expect(run('--add-answers', '--base', base, '--out', out).status).toBe(2);
   });
 
   it('needs --base and refuses to write over it, by a link too', () => {

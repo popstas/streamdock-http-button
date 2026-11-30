@@ -200,7 +200,7 @@ export function buildAnswerKey(keyPosition, settings) {
  * already there stays as it is, with its own settings; anything else on a
  * position is an error. Everything is checked before anything is built.
  *
- * @template {{ keys?: any[] }} T
+ * @template {{ keys: any[] }} T
  * @param {T} profile
  * @param {number[]} [positions]
  * @returns {{ profile: T, added: { position: number, key: number }[] }}
@@ -211,7 +211,10 @@ export function addAnswerKeys(profile, positions = [0, 1, 2, 3]) {
     throw new Error(`answer keys need ${ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, got: ${positions.join(', ')}`);
   }
 
-  const keys = [...(profile.keys ?? [])];
+  // E.g. profiles/<device>.json, which only names the selected profile.
+  if (!Array.isArray(profile?.keys)) throw new Error('not an OpenDeck profile: it has no list of keys');
+
+  const keys = [...profile.keys];
   const added = [];
   positions.forEach((keyPosition, i) => {
     const key = ANSWER_KEYS[i];

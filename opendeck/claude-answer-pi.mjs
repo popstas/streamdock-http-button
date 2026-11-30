@@ -36,6 +36,10 @@ function start(port, uuid, registerEvent, _info, actionInfo) {
       clearTimeout(timer);
       timer = setTimeout(save, SAVE_DELAY_MS);
     });
+    // Once the field is left, not while typing: show what is really saved.
+    $(name).addEventListener('change', () => {
+      $(name).value = String(normalizeAnswerSettings({ [name]: $(name).value })[name]);
+    });
   }
 }
 

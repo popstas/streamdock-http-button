@@ -29,10 +29,9 @@ class FakeSocket {
 }
 
 describe.each([
-  { page: 'claude-wt-pi', number: 'slot' },
-  { page: 'claude-answer-pi', number: 'key' }
-])('inspector $page', ({ page, number }) => {
-  const load = () => import(`./${page}.mjs`);
+  { page: 'claude-wt-pi', number: 'slot', load: () => import('./claude-wt-pi.mjs') },
+  { page: 'claude-answer-pi', number: 'key', load: () => import('./claude-answer-pi.mjs') }
+])('inspector $page', ({ page, number, load }) => {
   let dom;
 
   beforeEach(async () => {
@@ -84,6 +83,16 @@ describe.each([
       { event: 'setSettings', context: CONTEXT, payload: { other: 1, [number]: 3, managerUrl: 'http://127.0.0.1:9722' } }
     ]);
     expect(field('status').textContent).toBe('Saved');
+  });
+
+  // The slot inspector leaves the field as typed.
+  if (page === 'claude-answer-pi') it('shows the key that is really saved once the field is left', () => {
+    connect({});
+    field('key').value = '5';
+    field('key').dispatchEvent(new dom.window.Event('input'));
+    expect(field('key').value).toBe('5'); // not while typing
+    field('key').dispatchEvent(new dom.window.Event('change'));
+    expect(field('key').value).toBe('1');
   });
 
   it('runs a connect call that arrived before the module', async () => {

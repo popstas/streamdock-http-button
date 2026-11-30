@@ -125,6 +125,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     );
   const emit = (event, slot, settings = {}) => emitTo(ACTION, ctx(slot), event, slot, settings);
   const emitAnswer = (event, key, settings = {}) => emitTo(ANSWER_ACTION, answerCtx(key), event, key, settings);
+  const pushAnswer = (key) => ['keyDown', 'keyUp'].forEach((event) => emitAnswer(event, key));
   const managerUrl = () => `http://127.0.0.1:${server.address().port}`;
   const appear = (slot) => emit('willAppear', slot, { slot, managerUrl: managerUrl() });
   const appearAnswers = () => [1, 2, 3, 4].forEach((key) => emitAnswer('willAppear', key, { key, managerUrl: managerUrl() }));
@@ -208,17 +209,16 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
 
     // From the press on, polls of the answers hang: only its answer can bring the question.
     manager.answers.next = { frame: answerFrame('a2', '2a', '2b', '2c'), hang: true };
-    emitAnswer('keyDown', 2);
-    emitAnswer('keyUp', 4); // blank
-    emitAnswer('keyUp', 2);
-    emitAnswer('keyUp', 1); // the first press is not answered yet
+    pushAnswer(4); // blank
+    pushAnswer(2);
+    pushAnswer(1); // the first press is not answered yet
     await until(() => answerPictures(3).length === 2);
     expect([1, 2, 3, 4].map((key) => answerPictures(key).at(-1))).toEqual([svg('2a'), svg('2b'), svg('2c'), BLANK]);
     expect(manager.answers.presses).toEqual([{ key: 2, version: 'a1', status: 200 }]);
 
     // The next press goes with the new version, the slots still work.
     manager.answers.next = { frame: answerFrame('a3', 'Enter') };
-    emitAnswer('keyUp', 3);
+    pushAnswer(3);
     await until(() => answerPictures(1).at(-1) === svg('Enter'));
     expect(manager.answers.presses.at(-1)).toEqual({ key: 3, version: 'a2', status: 200 });
     emit('keyUp', 1);
