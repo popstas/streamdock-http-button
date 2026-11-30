@@ -1,0 +1,496 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createAnswersController } from './answers.mjs';
+import { POLL_INTERVAL_MS } from './controller.mjs';
+import { ACTION_UUID, ANSWER_ACTION_UUID } from './ids.mjs';
+import { BLANK_SVG } from './picture.mjs';
+
+const BASE = 'http://127.0.0.1:9722';
+const ANSWERS_URL = `${BASE}/claude-wt/answers`;
+const ctx = (n) => `zz-ABC.Default.Keypad.${n}.0`;
+const BLANK = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128"/></svg>';
+const svg = (label) => (label ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><text>${label}</text></svg>` : BLANK);
+/** One answer of the manager: always four keys, the ones without a label are blank. */
+const frame = (version, ...labels) => ({ version, keys: [1, 2, 3, 4].map((key) => ({ key, svg: svg(labels[key - 1]) })) });
+const event = (name, n, settings) => ({ event: name, action: ANSWER_ACTION_UUID, context: ctx(n), payload: { settings } });
+const decode = (message) => Buffer.from(message.payload.image.split(',')[1], 'base64').toString('utf8');
+const deferred = () => {
+  let resolve, reject;
+  const promise = new Promise((res, rej) => ([resolve, reject] = [res, rej]));
+  return { promise, resolve, reject };
+};
+const frameResponse = (body) => Response.json(body, { headers: { etag: `"${body.version}"` } });
+
+/** windows11-manager as the spec describes it. */
+function fakeManager() {
+  const manager = {
+    frame: frame('v1', '1a', '1b'),
+    down: false,
+    /** Answer to a press: status and body. */
+    press: () => ({ status: 200, body: manager.frame }),
+    calls: [],
+    fetch: vi.fn(async (_url, init = {}) => {
+      if (manager.down) throw new Error('connect ECONNREFUSED');
+      if (init.method === 'POST') {
+        const { status, body } = manager.press();
+        return Response.json(body, { status });
+      }
+      const etag = `"${manager.frame.version}"`;
+      if (init.headers?.['If-None-Match'] === etag) return new Response(null, { status: 304, headers: { etag } });
+      return frameResponse(manager.frame);
+    }),
+    gets: () => manager.calls.filter((call) => call.method === 'GET'),
+    posts: () => manager.calls.filter((call) => call.method === 'POST')
+  };
+  return manager;
+}
+
+describe('claude-wt answers controller', () => {
+  let manager, sent, timers, clock, log, controller;
+
+  beforeEach(() => {
+    manager = fakeManager();
+    sent = [];
+    timers = new Map();
+    clock = 1_000_000;
+    log = vi.fn();
+    let nextTimer = 1;
+    controller = createAnswersController({
+      actionUuid: ANSWER_ACTION_UUID,
+      send: (message) => sent.push(message),
+      fetch: (url, init = {}) => {
+        manager.calls.push({ method: init.method ?? 'GET', url, ifNoneMatch: init.headers?.['If-None-Match'], body: init.body });
+        return manager.fetch(url, init);
+      },
+      setInterval: (fn, delay) => {
+        timers.set(nextTimer, { fn, delay });
+        return nextTimer++;
+      },
+      clearInterval: (id) => timers.delete(id),
+      now: () => clock,
+      log
+    });
+  });
+
+  const images = () => sent.filter((message) => message.event === 'setImage');
+  const alerts = () => sent.filter((message) => message.event === 'showAlert');
+  const label = (message) => decode(message).match(/<text>(\w+)</)?.[1] ?? 'blank';
+  const drawn = () => images().map((message) => [message.context, label(message)]);
+  /** What the board shows now, by key. */
+  const shown = () => Object.fromEntries(images().map((message) => [message.context.split('.')[3], label(message)]));
+  const appear = (n, settings = { key: n }) => controller.handle(event('willAppear', n, settings));
+  const appearAll = () => Promise.all([1, 2, 3, 4].map((n) => appear(n)));
+  const press = (n) => controller.handle(event('keyUp', n));
+  const tick = async (times = 1) => {
+    for (let i = 0; i < times; i++) {
+      clock += POLL_INTERVAL_MS;
+      await Promise.all([...timers.values()].map(({ fn }) => fn()));
+    }
+  };
+  /** The next request is answered by hand. */
+  const holdNext = () => {
+    const held = deferred();
+    manager.fetch.mockImplementationOnce(() => held.promise);
+    return held;
+  };
+
+  describe('poll', () => {
+    it('serves four keys from one request every 2 s', async () => {
+      await appearAll();
+      expect(manager.calls).toEqual([{ method: 'GET', url: ANSWERS_URL, ifNoneMatch: undefined, body: undefined }]);
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([2000]);
+      expect(drawn()).toEqual([
+        [ctx(1), '1a'],
+        [ctx(2), '1b'],
+        [ctx(3), 'blank'],
+        [ctx(4), 'blank']
+      ]);
+    });
+
+    it('asks with If-None-Match and redraws nothing on 304', async () => {
+      await appearAll();
+      await tick(2);
+      expect(manager.gets().map((call) => call.ifNoneMatch)).toEqual([undefined, '"v1"', '"v1"']);
+      expect(images()).toHaveLength(4);
+    });
+
+    it('calls setImage only for the keys whose picture changed', async () => {
+      await appearAll();
+      sent.length = 0;
+      manager.frame = frame('v2', '1a', '1b', '1c');
+      await tick();
+      expect(drawn()).toEqual([[ctx(3), '1c']]);
+    });
+
+    it('runs only while a key is visible, and a key that comes back is drawn from memory', async () => {
+      await appear(1);
+      controller.handle(event('willDisappear', 1));
+      expect(timers.size).toBe(0);
+      expect(controller.size()).toBe(0);
+
+      sent.length = 0;
+      const held = holdNext();
+      const pending = appear(1);
+      expect(drawn()).toEqual([[ctx(1), '1a']]); // before any answer
+      held.resolve(new Response(null, { status: 304 }));
+      await pending;
+      expect(manager.gets().at(-1).ifNoneMatch).toBe('"v1"');
+      expect(images()).toHaveLength(1);
+    });
+
+    it('ignores a late answer for keys that are gone', async () => {
+      const held = holdNext();
+      const pending = appear(1);
+      controller.handle(event('willDisappear', 1));
+      held.resolve(frameResponse(frame('v1', 'late')));
+      await pending;
+      expect(sent).toEqual([]);
+    });
+
+    it('is separate for every manager address, and follows a changed one', async () => {
+      await Promise.all([appear(1), appear(2, { key: 2, managerUrl: 'http://other:1/' })]);
+      expect(manager.gets().map((call) => call.url)).toEqual([ANSWERS_URL, 'http://other:1/claude-wt/answers']);
+      expect(timers.size).toBe(2);
+
+      await controller.handle(event('didReceiveSettings', 2, { key: 2 }));
+      expect(timers.size).toBe(1);
+    });
+
+    it('redraws at once when the number of a key changes', async () => {
+      await appear(1);
+      await controller.handle(event('didReceiveSettings', 1, { key: 2 }));
+      expect(drawn().at(-1)).toEqual([ctx(1), '1b']);
+    });
+
+    it('ignores other actions, unknown keys and messages without a context', async () => {
+      await controller.handle({ ...event('willAppear', 1, {}), action: ACTION_UUID });
+      await controller.handle(event('didReceiveSettings', 1, { key: 1 }));
+      await controller.handle(event('keyUp', 1));
+      await controller.handle({ event: 'deviceDidConnect' });
+      expect(manager.calls).toEqual([]);
+      expect(timers.size).toBe(0);
+    });
+
+    it('stopAll leaves no timers', async () => {
+      await appear(1);
+      controller.stopAll();
+      expect(timers.size).toBe(0);
+      expect(controller.size()).toBe(0);
+    });
+  });
+
+  describe('press (keyUp)', () => {
+    it('carries the key number and the current version, without a body', async () => {
+      await appearAll();
+      manager.frame = frame('v 2&x', '1a', '1b');
+      await tick();
+      await press(2);
+      expect(manager.posts()).toEqual([
+        { method: 'POST', url: `${BASE}/claude-wt/answers/2/press?v=v%202%26x`, ifNoneMatch: undefined, body: undefined }
+      ]);
+      expect(alerts()).toEqual([]);
+    });
+
+    it('is not sent on keyDown, for a blank key or before the first answer of the manager', async () => {
+      const held = holdNext();
+      const pending = appearAll();
+      await press(1);
+      held.resolve(frameResponse(manager.frame));
+      await pending;
+
+      await controller.handle(event('keyDown', 1));
+      await press(3);
+      expect(manager.posts()).toEqual([]);
+      expect(alerts()).toEqual([]);
+    });
+
+    it('draws the keys of the answer at once, and the next press carries their version', async () => {
+      await appearAll();
+      sent.length = 0;
+      const gets = manager.gets().length;
+      manager.press = () => ({ status: 200, body: frame('v2', '2a', '2b', '2c') });
+      await press(1);
+      expect(drawn()).toEqual([
+        [ctx(1), '2a'],
+        [ctx(2), '2b'],
+        [ctx(3), '2c']
+      ]);
+      expect(manager.gets()).toHaveLength(gets);
+      await press(3);
+      expect(manager.posts().at(-1).url).toBe(`${BASE}/claude-wt/answers/3/press?v=v2`);
+    });
+
+    it.each([
+      ['200', 200, {}, 0],
+      ['409 without a reason', 409, {}, 0],
+      ['409 with a reason', 409, { reason: 'the window changed' }, 1],
+      ['500 with a reason', 500, { reason: 'not clear' }, 1],
+      ['500 without a reason', 500, {}, 1]
+    ])('draws the keys of a %s answer and alerts only when something went wrong', async (_name, status, extra, alerted) => {
+      await appearAll();
+      manager.press = () => ({ status, body: { ...frame('v2', 'x', 'y'), ...extra } });
+      await press(2);
+      expect(shown()).toEqual({ 1: 'x', 2: 'y', 3: 'blank', 4: 'blank' });
+      expect(alerts()).toEqual(Array(alerted).fill({ event: 'showAlert', context: ctx(2) }));
+    });
+
+    it.each([
+      ['no version', () => Response.json({ keys: frame('v2', 'x').keys })],
+      ['no keys', () => Response.json({ version: 'v2' })],
+      ['a missing key', () => Response.json({ version: 'v2', keys: frame('v2', 'x').keys.slice(1) })],
+      ['an empty picture', () => Response.json({ version: 'v2', keys: frame('v2').keys.map((item) => ({ ...item, svg: '' })) })],
+      ['not JSON', () => new Response('nope')],
+      ['null', () => Response.json(null)],
+      ['403', () => Response.json({ error: 'forbidden' }, { status: 403 })],
+      ['409 without keys', () => Response.json({}, { status: 409 })]
+    ])('alerts and keeps the pictures when the answer is unreadable: %s', async (_name, answer) => {
+      await appearAll();
+      const before = images().length;
+      manager.fetch.mockImplementationOnce(async () => answer());
+      await press(1);
+      expect(alerts()).toEqual([{ event: 'showAlert', context: ctx(1) }]);
+      expect(images()).toHaveLength(before);
+      await press(1);
+      expect(manager.posts().at(-1).url).toContain('?v=v1');
+    });
+
+    it('logs the time from the press to setImage', async () => {
+      await appearAll();
+      log.mockClear();
+      manager.press = () => {
+        clock += 120;
+        return { status: 409, body: { ...frame('v2', 'x', '1b'), reason: 'the window changed' } };
+      };
+      await press(2);
+      expect(log.mock.calls).toEqual([
+        [`${BASE}: press of key 2 answered 409 (the window changed), setImage for keys: 1 in 120 ms`]
+      ]);
+    });
+
+    it('gives polls 1.5 s and presses 10 s', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      await appear(1);
+      await press(1);
+      expect(timeout.mock.calls).toEqual([[1500], [10000]]);
+      timeout.mockRestore();
+    });
+  });
+
+  describe('one press at a time', () => {
+    it('drops a second press on any key of the manager until the first is answered', async () => {
+      await appearAll();
+      const held = holdNext();
+      const first = press(1);
+      const second = press(2); // in the same tick, before the first one gets anywhere
+      const third = press(1);
+      await Promise.all([second, third]);
+      expect(manager.posts()).toHaveLength(1);
+
+      held.resolve(Response.json(frame('v2', '2a', '2b')));
+      await first;
+      expect(manager.posts()).toHaveLength(1); // dropped, not queued
+      expect(alerts()).toEqual([]);
+
+      await press(2);
+      expect(manager.posts()).toHaveLength(2);
+      expect(manager.posts()[1].url).toContain('/answers/2/press?v=v2');
+    });
+
+    it('does not hold back the keys of another manager', async () => {
+      await Promise.all([appear(1), appear(2, { key: 2, managerUrl: 'http://other:1' })]);
+      const held = holdNext();
+      const first = press(1);
+      await press(2);
+      expect(manager.posts().map((call) => new URL(call.url).host)).toEqual(['127.0.0.1:9722', 'other:1']);
+      held.resolve(Response.json(frame('v2', '2a')));
+      await first;
+    });
+
+    it('works again after a timeout, with an alert', async () => {
+      await appearAll();
+      const held = holdNext();
+      const first = press(1);
+      held.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      await first;
+      expect(alerts()).toEqual([{ event: 'showAlert', context: ctx(1) }]);
+      expect(shown()).toMatchObject({ 1: '1a', 2: '1b' });
+
+      await press(1);
+      expect(manager.posts()).toHaveLength(2);
+    });
+
+    it('works again after an unreadable answer', async () => {
+      await appearAll();
+      manager.fetch.mockImplementationOnce(async () => new Response('nope'));
+      await press(1);
+      await press(1);
+      expect(manager.posts()).toHaveLength(2);
+    });
+  });
+
+  describe('a poll older than the answer to a press', () => {
+    const NEXT = { 1: '2a', 2: '2b', 3: '2c', 4: 'blank' };
+    const outcomes = [
+      ['the previous question', (poll) => poll.resolve(frameResponse(frame('v1', '1a', '1b')))],
+      ['a version of its own', (poll) => poll.resolve(frameResponse(frame('v1-busy', '1a', '1b')))],
+      ['304', (poll) => poll.resolve(new Response(null, { status: 304 }))],
+      ['an error', (poll) => poll.reject(new Error('connect ECONNRESET'))]
+    ];
+    const pressAnswer = { status: 200, body: frame('v2', '2a', '2b', '2c') };
+
+    const expectNextQuestion = async () => {
+      expect(shown()).toEqual(NEXT);
+      // The ETag of the old poll is not for this picture: it must not bring a 304.
+      manager.frame = pressAnswer.body;
+      await tick();
+      expect(manager.gets().at(-1).ifNoneMatch).toBeUndefined();
+      expect(shown()).toEqual(NEXT);
+      await press(3);
+      expect(manager.posts().at(-1).url).toContain('/answers/3/press?v=v2');
+    };
+
+    it.each(outcomes)('started before the press and ended after it with %s', async (_name, finish) => {
+      await appearAll();
+      const poll = holdNext();
+      const polling = tick();
+      manager.press = () => pressAnswer;
+      await press(1);
+      clock += 60_000; // an error now would be past the silence limit
+      finish(poll);
+      await polling;
+      await expectNextQuestion();
+    });
+
+    it.each(outcomes)('started during the press and ended after it with %s', async (_name, finish) => {
+      await appearAll();
+      const post = holdNext();
+      const pressing = press(1);
+      const poll = holdNext();
+      const polling = tick();
+      post.resolve(Response.json(pressAnswer.body));
+      await pressing;
+      clock += 60_000;
+      finish(poll);
+      await polling;
+      await expectNextQuestion();
+    });
+
+    it.each([409, 500])('does not bring the old keys back after a %i with keys either', async (status) => {
+      await appearAll();
+      const post = holdNext();
+      const pressing = press(1);
+      const poll = holdNext();
+      const polling = tick();
+      post.resolve(Response.json(frame('v2', '2a', '2b', '2c'), { status }));
+      await pressing;
+      poll.resolve(frameResponse(frame('v1', '1a', '1b')));
+      await polling;
+      await expectNextQuestion();
+    });
+
+    it('does not stop the polls that follow', async () => {
+      await appearAll();
+      manager.press = () => pressAnswer;
+      await press(1);
+      manager.frame = frame('v3');
+      await tick();
+      expect(shown()).toEqual({ 1: 'blank', 2: 'blank', 3: 'blank', 4: 'blank' });
+    });
+  });
+
+  describe('silent manager', () => {
+    it('blanks the keys when a slot would get its stale mark, and sends no press', async () => {
+      await appearAll();
+      manager.down = true;
+      await tick(4);
+      expect(shown()).toMatchObject({ 1: '1a', 2: '1b' });
+      sent.length = 0;
+      await tick(3);
+      expect(drawn()).toEqual([
+        [ctx(1), 'blank'],
+        [ctx(2), 'blank'],
+        [ctx(3), 'blank'],
+        [ctx(4), 'blank']
+      ]);
+      expect(images().map(decode)).toEqual(Array(4).fill(BLANK_SVG));
+
+      await press(1);
+      expect(manager.posts()).toEqual([]);
+      expect(alerts()).toEqual([]);
+    });
+
+    it('brings the pictures and the presses back with the first answer, even a 304', async () => {
+      await appearAll();
+      manager.down = true;
+      await tick(5);
+      manager.down = false;
+      await tick();
+      expect(manager.gets().at(-1).ifNoneMatch).toBe('"v1"');
+      expect(shown()).toEqual({ 1: '1a', 2: '1b', 3: 'blank', 4: 'blank' });
+      await press(1);
+      expect(manager.posts()).toHaveLength(1);
+    });
+
+    it('blanks the keys when the manager has no such route', async () => {
+      manager.fetch.mockImplementation(async () => new Response('', { status: 405 }));
+      await appear(1);
+      expect(images()).toEqual([]);
+      await tick(5);
+      expect(drawn()).toEqual([[ctx(1), 'blank']]);
+    });
+
+    it('treats unreadable answers as silence', async () => {
+      await appear(1);
+      manager.fetch.mockImplementation(async () => Response.json({ version: 'v2', keys: [{ key: 1, svg: svg('x') }] }));
+      await tick(5);
+      expect(drawn()).toEqual([
+        [ctx(1), '1a'],
+        [ctx(1), 'blank']
+      ]);
+    });
+
+    it('counts an answered press as life', async () => {
+      await appearAll();
+      const answerPress = manager.fetch.getMockImplementation();
+      manager.fetch.mockImplementation(async (url, init) => {
+        if (init?.method === 'POST') return answerPress(url, init);
+        throw new Error('timeout');
+      });
+      await tick(4);
+      await press(1);
+      await tick(4);
+      expect(shown()).toMatchObject({ 1: '1a', 2: '1b' });
+      await tick();
+      expect(shown()).toMatchObject({ 1: 'blank', 2: 'blank' });
+    });
+
+    it('stays blank on a key that comes back until the manager answers', async () => {
+      await appear(1);
+      manager.down = true;
+      await tick(5);
+      controller.handle(event('willDisappear', 1));
+      sent.length = 0;
+      await appear(1);
+      expect(drawn()).toEqual([[ctx(1), 'blank']]);
+    });
+
+    it('does not blank after the laptop slept, nor for the time nobody asked', async () => {
+      await appear(1);
+      clock += 3_600_000;
+      await tick();
+      controller.handle(event('willDisappear', 1));
+      clock += 3_600_000;
+      manager.down = true;
+      sent.length = 0;
+      await appear(1);
+      expect(drawn()).toEqual([[ctx(1), '1a']]);
+    });
+
+    it('logs a repeated failure once', async () => {
+      await appear(1);
+      log.mockClear();
+      manager.down = true;
+      await tick(4);
+      expect(log.mock.calls.filter(([line]) => line.includes('ECONNREFUSED'))).toHaveLength(1);
+    });
+  });
+});

@@ -1,0 +1,267 @@
+import { toImageDataUrl } from '../image.mjs';
+import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS, PRESS_TIMEOUT_MS, STALE_AFTER_MS } from './controller.mjs';
+import { BLANK_SVG } from './picture.mjs';
+import { ANSWER_KEYS, normalizeAnswerSettings } from './settings.mjs';
+
+/**
+ * @typedef {{ version: string, pictures: Map<number, string> }} Frame what the manager shows on the answer keys
+ */
+
+const encoder = new TextEncoder();
+const errorText = (error) => (error instanceof Error ? error.message : String(error));
+
+/** Reads and drops the body so the connection can be reused. */
+const drain = async (response) => {
+  try {
+    await response.arrayBuffer();
+  } catch {
+    // nothing to do: the status is what matters
+  }
+};
+
+/**
+ * The answer is taken whole or not at all: a half of it could leave a letter
+ * of one question next to a letter of another.
+ *
+ * @returns {Frame}
+ */
+const parseFrame = (body) => {
+  const pictures = new Map(Array.isArray(body?.keys) ? body.keys.map((item) => [item?.key, item?.svg]) : []);
+  const complete = ANSWER_KEYS.every((key) => typeof pictures.get(key) === 'string' && pictures.get(key));
+  if (typeof body?.version !== 'string' || !body.version || !complete) {
+    throw new Error('unexpected answer about the answer keys');
+  }
+  return { version: body.version, pictures };
+};
+
+/** The manager leaves the keys that mean nothing now without a label. */
+const isBlank = (svg) => !svg.includes('<text');
+
+/**
+ * Picture of a key, or null when nothing is known yet: the key is left as it is.
+ * A silent manager means blank keys, not a mark over the last picture as on
+ * slots: an old question must not look like one that can be answered.
+ */
+const keyPicture = ({ frame, stale }, { key }) => (stale ? BLANK_SVG : (frame?.pictures.get(key) ?? null));
+
+/**
+ * One controller serves every "Claude answer" key. It is built like
+ * createSlotController (one poll per manager, `draw` sends what changed), but
+ * the answer to a press carries the next keys, so they are drawn without
+ * waiting for a poll.
+ *
+ * @param {Parameters<typeof import('./controller.mjs').createSlotController>[0]} deps
+ */
+export function createAnswersController({
+  actionUuid,
+  send,
+  fetch: fetchFn = globalThis.fetch,
+  setInterval: setIntervalFn = globalThis.setInterval,
+  clearInterval: clearIntervalFn = globalThis.clearInterval,
+  now = Date.now,
+  log = () => {}
+}) {
+  /** Visible keys. @type {Map<string, { settings: ReturnType<typeof normalizeAnswerSettings>, lastPicture: string | null }>} */
+  const keys = new Map();
+
+  /**
+   * Managers by address. One outlives its keys, so a key that comes back
+   * (profile switch) is drawn from memory.
+   *
+   * @type {Map<string, { url: string, timer: any, frame: Frame | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number, pressing: boolean }>}
+   */
+  const managers = new Map();
+
+  const managerOf = (key) => {
+    const url = key.settings.managerUrl;
+    let manager = managers.get(url);
+    if (!manager) {
+      manager = { url, timer: null, frame: null, etag: null, lastAnswerAt: 0, stale: false, lastError: null, seq: 0, pressing: false };
+      managers.set(url, manager);
+    }
+    return manager;
+  };
+
+  /**
+   * No change, no setImage, for the same reason as on slots.
+   *
+   * @returns {number[]} numbers of the redrawn keys
+   */
+  const draw = (manager) => {
+    const redrawn = [];
+    for (const [context, key] of keys) {
+      if (key.settings.managerUrl !== manager.url) continue;
+      const picture = keyPicture(manager, key.settings);
+      if (picture === null || picture === key.lastPicture) continue;
+      key.lastPicture = picture;
+      const image = toImageDataUrl(encoder.encode(picture), 'image/svg+xml');
+      send({ event: 'setImage', context, payload: { image, target: 0 } });
+      redrawn.push(key.settings.key);
+    }
+    return redrawn;
+  };
+
+  /**
+   * The manager answered.
+   *
+   * @param {{ frame: Frame, etag: string | null } | null} fresh null = the known keys are still right
+   * @returns {number[]} numbers of the redrawn keys
+   */
+  const accept = (manager, fresh) => {
+    if (fresh) Object.assign(manager, fresh);
+    if (manager.stale) log(`${manager.url}: answers again, answer keys are back`);
+    manager.lastAnswerAt = now();
+    manager.lastError = null;
+    manager.stale = false;
+    return draw(manager);
+  };
+
+  /** Returns the new frame and its ETag, or null for "not modified". */
+  const fetchFrame = async (manager) => {
+    const conditional = manager.frame && manager.etag;
+    const response = await fetchFn(`${manager.url}/claude-wt/answers`, {
+      signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
+      cache: 'no-store',
+      headers: conditional ? { 'If-None-Match': manager.etag } : {}
+    });
+    if (response.status === 304 && conditional) return null;
+    if (!response.ok) {
+      await drain(response);
+      throw new Error(`/claude-wt/answers answered ${response.status}`);
+    }
+    return { frame: parseFrame(await response.json()), etag: response.headers.get('etag') };
+  };
+
+  /** An outcome is dropped, errors included, when something newer came meanwhile or polling stopped. */
+  const poll = async (manager) => {
+    const seq = ++manager.seq;
+    try {
+      const fresh = await fetchFrame(manager);
+      if (manager.seq !== seq) return;
+
+      const changed = fresh && fresh.frame.version !== manager.frame?.version;
+      const redrawn = accept(manager, fresh);
+      if (changed) log(`${manager.url}: answers version ${fresh.frame.version}, setImage for keys: ${redrawn.join(', ') || 'none'}`);
+    } catch (error) {
+      if (manager.seq !== seq) return;
+      const message = errorText(error);
+      // One line per distinct failure: a dead manager must not fill the log.
+      if (message !== manager.lastError) log(`${manager.url}: answers poll failed: ${message}`);
+      manager.lastError = message;
+      // Only after a failure, never by the clock alone, as on slots.
+      if (!manager.stale && now() - manager.lastAnswerAt >= STALE_AFTER_MS) {
+        manager.stale = true;
+        log(`${manager.url}: no answer, answer keys are blank`);
+        draw(manager);
+      }
+    }
+  };
+
+  /**
+   * Starts polling the managers that have visible keys and stops the rest.
+   *
+   * @returns {Promise<unknown>} settles with the first polls of the started ones
+   */
+  const updatePolling = () => {
+    const used = new Set([...keys.values()].map(managerOf));
+    const started = [];
+    for (const manager of managers.values()) {
+      if (used.has(manager) && manager.timer === null) {
+        // The silence while nobody asked does not count.
+        manager.lastAnswerAt = now();
+        manager.timer = setIntervalFn(() => poll(manager), POLL_INTERVAL_MS);
+        started.push(poll(manager));
+      } else if (!used.has(manager) && manager.timer !== null) {
+        clearIntervalFn(manager.timer);
+        manager.timer = null;
+        manager.seq++;
+      }
+    }
+    return Promise.all(started);
+  };
+
+  const show = (context, key) => {
+    keys.set(context, key);
+    draw(managerOf(key));
+    return updatePolling();
+  };
+
+  const press = async (context) => {
+    const pressed = keys.get(context);
+    if (!pressed) return;
+    const { key } = pressed.settings;
+    const manager = managerOf(pressed);
+    const picture = keyPicture(manager, pressed.settings);
+    if (picture === null || isBlank(picture)) return;
+    // Dropped, not queued: by the time of the answer the keys mean something
+    // else. Set before any await, on the manager: any of its keys counts.
+    if (manager.pressing) return;
+    manager.pressing = true;
+
+    const startedAt = now();
+    try {
+      const version = encodeURIComponent(manager.frame.version);
+      const response = await fetchFn(`${manager.url}/claude-wt/answers/${key}/press?v=${version}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(PRESS_TIMEOUT_MS)
+      });
+      // Refusals carry the current keys too, so the body matters at any status.
+      const body = await response.json().catch(() => null);
+      let frame;
+      try {
+        frame = parseFrame(body);
+      } catch (error) {
+        throw new Error(`answered ${response.status}: ${errorText(error)}`);
+      }
+      // Polls started before this moment, during the press too, know less than
+      // this answer. They are dropped, and their ETag goes with them.
+      manager.seq++;
+      const redrawn = accept(manager, { frame, etag: null });
+      const reason = body.reason ? ` (${body.reason})` : '';
+      log(
+        `${manager.url}: press of key ${key} answered ${response.status}${reason}, ` +
+          `setImage for keys: ${redrawn.join(', ') || 'none'} in ${now() - startedAt} ms`
+      );
+      // A 409 without a reason is an outdated or a repeated press: the new keys say it all.
+      if (reason || (!response.ok && response.status !== 409)) send({ event: 'showAlert', context });
+    } catch (error) {
+      log(`${manager.url}: press of key ${key} failed in ${now() - startedAt} ms: ${errorText(error)}`);
+      send({ event: 'showAlert', context });
+    } finally {
+      manager.pressing = false;
+    }
+  };
+
+  /**
+   * @param {{ event?: string, action?: string, context?: string, payload?: { settings?: unknown } }} message
+   * @returns {Promise<unknown> | void} resolves when the handler's own work is done (for tests)
+   */
+  const handle = (message) => {
+    if (!message || message.action !== actionUuid || !message.context) return;
+    const { event, context } = message;
+
+    switch (event) {
+      case 'willAppear':
+        return show(context, { settings: normalizeAnswerSettings(message.payload?.settings), lastPicture: null });
+      case 'didReceiveSettings': {
+        const key = keys.get(context);
+        if (!key) return;
+        return show(context, { ...key, settings: normalizeAnswerSettings(message.payload?.settings) });
+      }
+      case 'willDisappear':
+        keys.delete(context);
+        updatePolling();
+        return;
+      case 'keyUp':
+        return press(context);
+      default:
+    }
+  };
+
+  const stopAll = () => {
+    keys.clear();
+    updatePolling();
+  };
+
+  return { handle, size: () => keys.size, stopAll };
+}
