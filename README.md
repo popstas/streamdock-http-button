@@ -154,6 +154,13 @@ The plugin detects these parameters and automatically establishes a WebSocket co
 
 ## OpenDeck
 
+`opendeck/` holds two separate plugins for OpenDeck, built and deployed side by side:
+
+| Plugin | Action | For |
+|---|---|---|
+| `pro.popstas.httpbutton` | Image Button (`imageButton`) | any picture URL + any POST URL, each key polls on its own |
+| `pro.popstas.claude-wt` | Claude session slot (`slot`) | claude-wt session slots of windows11-manager, see [below](#claude-wt-plugin) |
+
 The same `imageButton` also exists as a plugin for [OpenDeck](https://github.com/nekename/OpenDeck) (Elgato-SDK
 host that drives Mirabox/Ajazz boards). It lives in `opendeck/` and is a separate, small plugin: only the
 `imageButton` action, no Vue, no build step. The StreamDock build is untouched.
@@ -166,7 +173,7 @@ The OpenDeck plugin therefore runs under **node** (>= 20), where none of this ap
 
 ```bash
 npm test                    # vitest: controller, settings, images, manifest, profile, property inspector, plugin end to end
-npm run build:opendeck      # -> dist-opendeck/pro.popstas.httpbutton.sdPlugin
+npm run build:opendeck      # -> dist-opendeck/pro.popstas.httpbutton.sdPlugin and pro.popstas.claude-wt.sdPlugin
 ```
 
 Install: copy `dist-opendeck/pro.popstas.httpbutton.sdPlugin` to `%APPDATA%\opendeck\plugins\`. OpenDeck reads
@@ -189,6 +196,57 @@ Behaviour: on `willAppear`, on every `updateInterval` and after every press the 
 `setImage` (only when the picture changed). `keyUp` POSTs `actionUrl`, then re-reads the picture; a failed press
 shows OpenDeck's alert on the key. Non-square pictures are stretched by OpenDeck, not cropped.
 
+### claude-wt plugin
+
+`pro.popstas.claude-wt` draws the claude-wt session slots and raises the window that is drawn on the pressed key.
+Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. Key settings: `slot` (from 1) and
+`managerUrl` (default `http://127.0.0.1:9722`). It needs a windows11-manager that serves `GET /claude-wt/slots`.
+
+- One poll per manager address (normally one for the whole plugin): `GET /claude-wt/slots` every 2 s with
+  `If-None-Match`, timeout 1.5 s, only while at least one key is on screen. `setImage` goes only to keys whose
+  picture changed. A key that comes back (profile switch) is drawn from memory.
+- `keyUp` sends `POST /claude-wt/slot/N/press?v=<version of the last received poll>`. `409` (the manager no longer
+  knows that version, nothing was raised): the slots are re-read at once, the press is never repeated. `429`: ignored. Other failures show
+  OpenDeck's alert. Without a known version nothing is sent.
+- No successful answer for about 10 s: the last picture is dimmed and gets an amber "устарело" strip. The first
+  successful answer (`304` too) removes it. An HTTP error or an unreadable answer counts as no answer.
+- A slot above `count` is a blank key, its press does nothing.
+- Log: `%LOCALAPPDATA%\opendeck\logs\plugins\pro.popstas.claude-wt.sdPlugin.log`. Every new version is a line with
+  the time and the redrawn slots (`version ..., setImage for slots: 2`), which is what the latency is measured by.
+
+#### Deploying and moving the profile
+
+`data/scripts/deploy-opendeck.sh` (outside git, targets nb only) takes `--plugin httpbutton` (default) or
+`--plugin claude-wt`, one plugin per run. `REPO_ROOT=<dir>` builds another checkout, e.g. a worktree.
+`--reload` restarts only the chosen plugin. Whether it also picks up a plugin folder OpenDeck has not seen
+before is not checked, so the first install below goes with a restart of OpenDeck.
+
+Order for moving the slot keys of "Windows Controller" from `imageButton`:
+
+1. Deploy the windows11-manager that serves `/claude-wt/slots`; check it on the machine:
+   `curl -i http://127.0.0.1:9722/claude-wt/slots`.
+2. `./data/scripts/deploy-opendeck.sh --plugin claude-wt` (no `--reload`). Keep `pro.popstas.httpbutton`
+   installed: other keys (the usage pictures) still use it.
+3. Wait 31 s after the last edit in OpenDeck, then quit it from the tray icon. **It must stay stopped until step 6**:
+   it keeps profiles in memory and writes them back every 30 s, over any edit.
+4. Back up the live profile next to it, under a name that does not end in `.json` (every `.json` there is a profile):
+   `%APPDATA%\opendeck\profiles\<device>\Windows Controller.json` -> `Windows Controller.json.bak-<date>-claude-wt`.
+5. Convert a copy of the **live** file (not the old one in `data/opendeck-profiles/`) and put the result in its place:
+
+   ```bash
+   npm run opendeck:profile -- --migrate-slots --base "Windows Controller.json" --out migrated.json
+   # moved 5 keys: 1 -> slot 5, 4 -> slot 4, 8 -> slot 3, 12 -> slot 2, 15 -> slot 1
+   ```
+
+   Stop if the list differs. All five keys move at once, never some of them: the plugin's poll refreshes the
+   manager's latest snapshot, and an old key, which presses without `v`, could raise a window it does not show. Only `imageButton` keys whose `imageUrl` and `actionUrl` are both
+   `.../claude-wt/slot/N` of the same slot are moved, at any position; every other key stays as it was.
+   With nothing to move the script exits with 1 and writes nothing.
+6. Start OpenDeck and check the board and the plugin log (`registered`, then a `version ...` line).
+
+Rollback: quit OpenDeck, put the backup back, start it. The manager still serves the old routes
+(`slot/N.svg`, `press` without `v`), so the `imageButton` keys work again as before.
+
 ### Moving StreamDock profiles to OpenDeck
 
 `script/streamdock-to-opendeck.mjs` turns StreamDock profile manifests (`manifest.json` of an `.sdProfile`, the
@@ -204,7 +262,8 @@ node script/streamdock-to-opendeck.mjs --out data/opendeck-profiles \
 
 | StreamDock action | OpenDeck |
 |---|---|
-| `pro.popstas.httpbutton.imageButton` | this plugin (`imageUrl`, `actionUrl`, `title`, `updateInterval`; `imageName` dropped); an info screen (column 5) becomes a normal key |
+| `pro.popstas.httpbutton.imageButton` with both URLs of one `/claude-wt/slot/N` | **Claude session slot** of `pro.popstas.claude-wt` |
+| any other `pro.popstas.httpbutton.imageButton` | `pro.popstas.httpbutton` (`imageUrl`, `actionUrl`, `title`, `updateInterval`; `imageName` dropped); an info screen (column 5) becomes a normal key |
 | `system.website` | starter pack **Open URL** (`down` = URL, title kept, icon kept) |
 | `system.hotkey` | starter pack **Simulate Input** (enigo tokens, `Cmd` = Windows key) |
 | `system.open` | starter pack **Run Command** (`start "" "<path>"`) |
@@ -235,7 +294,7 @@ To apply the converted files (do not do this while OpenDeck runs):
    `%APPDATA%\opendeck\profiles` and `applications.json` somewhere as a backup.
 2. Copy the contents of the output dir into `%APPDATA%\opendeck\`: `profiles\<device>\*.json`, `profiles\<device>.json`,
    `images\<device>\...`, and `applications.json` (merge by hand if it is not empty). Install the plugins the profiles
-   refer to first (this plugin and the starter pack).
+   refer to first (the two plugins of this repo and the starter pack).
 3. An existing `Default.json` stays a profile of its own; remove it once the converted ones work.
 4. Start OpenDeck and check `report.txt` against the board.
 

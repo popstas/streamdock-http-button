@@ -6,7 +6,7 @@
 import { PLUGIN_DIR } from '../lib/ids.mjs';
 import { normalizeSettings } from '../lib/settings.mjs';
 import { buildManifest, IMAGE_BUTTON_ACTION } from '../manifest.mjs';
-import { buildActionInstance, COLUMNS, KEY_COUNT } from '../profile.mjs';
+import { buildActionInstance, buildSlotKey, COLUMNS, KEY_COUNT, slotKeySettings } from '../profile.mjs';
 import { hotkeyStep, hotkeyToRon, keyClickRon } from './hotkey.mjs';
 
 export const STARTERPACK_DIR = 'com.amansprojects.starterpack.sdPlugin';
@@ -120,15 +120,19 @@ export function convertProfiles({ sources, starterpackManifest, device, multimed
 
       if (uuid === IMAGE_BUTTON_ACTION.UUID) {
         const mapped = normalizeSettings({ ...settings, title: String(settings.title ?? '').trim() });
+        const state = stateFor(index, { ...action, States: [{ ...action.States?.[0], Image: undefined }] }, key);
+        const slot = slotKeySettings(mapped);
         // imageName only named the picture cache file of the StreamDock build.
-        keys[index] = buildActionInstance({
-          position: index,
-          pluginDir: PLUGIN_DIR,
-          pluginManifest: imageButtonManifest,
-          actionUuid: uuid,
-          settings: mapped,
-          state: stateFor(index, { ...action, States: [{ ...action.States?.[0], Image: undefined }] }, key)
-        });
+        keys[index] = slot
+          ? buildSlotKey(index, slot, state)
+          : buildActionInstance({
+              position: index,
+              pluginDir: PLUGIN_DIR,
+              pluginManifest: imageButtonManifest,
+              actionUuid: uuid,
+              settings: mapped,
+              state
+            });
         if (action.Controller === 'Information') {
           note(key, `инфо-экран (col ${key.split(',')[0]}) стал обычной клавишей ${index}; картинка там меньше (82x82 вместо 95x95)`);
         } else if (index % COLUMNS === COLUMNS - 1) {
