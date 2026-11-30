@@ -118,7 +118,7 @@ streamdock-http-button/
 ### OpenDeck-сборка
 
 Рядом с StreamDock-плагином лежат два отдельных маленьких плагина для OpenDeck (`opendeck/`, обычный ESM под node, без
-сборщика): `pro.popstas.httpbutton` (только действие `imageButton`) и `pro.popstas.claude-wt` (слоты сессий claude-wt). Почему не та же сборка: webview OpenDeck не прочитает картинку со слотового
+сборщика): `pro.popstas.httpbutton` (только действие `imageButton`) и `pro.popstas.claude-wt` (слоты сессий claude-wt и кнопки ответов на вопросы агента). Почему не та же сборка: webview OpenDeck не прочитает картинку со слотового
 сервера (нет CORS), порт приходит числом, id плагина там — имя папки `...sdPlugin`, а к путям картинок OpenDeck сам
 дописывает `.png`.
 
@@ -127,14 +127,22 @@ streamdock-http-button/
 - `opendeck/pi.html` + `pi.mjs` — свойство-инспектор (imageUrl, actionUrl, updateInterval, title).
 - `opendeck/manifest.mjs`, `opendeck/profile.mjs` — manifest.json и ключи профиля OpenDeck (`script/opendeck-profile.mjs`).
 - `opendeck/claude-wt-*` и `opendeck/lib/claude-wt/` — плагин `pro.popstas.claude-wt`: один опрос
-  `GET /claude-wt/slots` на все клавиши, нажатие с версией, метка «устарело». Что показывает клавиша — чистая функция
-  `keyPicture` в `picture.mjs` (сюда же встанет режим ответов на вопросы); опрос и нажатия — `controller.mjs`.
+  `GET /claude-wt/slots` на все клавиши, нажатие с версией, метка «устарело». Что показывает слот — чистая функция
+  `keyPicture` в `picture.mjs`; опрос и нажатия — `controller.mjs`.
   Id и версия — `lib/claude-wt/ids.mjs`, с `src/manifest.cjs` не связаны. Спека — `docs/superpowers/specs/`.
-- `npm test` — vitest (e2e claude-wt идёт ~17 с: ждёт метку в реальном времени и гоняет собранный плагин);
+- Клавиши ответов (действие `pro.popstas.claude-wt.answer`, `lib/claude-wt/answers.mjs`, инспектор
+  `claude-answer-pi.*`): свой опрос `GET /claude-wt/answers`, от слотов не зависит. В ответе на нажатие приходят новые
+  кнопки, они рисуются сразу. В этот момент растёт `seq`, чтобы опросы, начатые раньше (и во время нажатия), не вернули
+  прошлый вопрос; `etag` сбрасывается. Пока нажатие без ответа, остальные нажатия этого менеджера отбрасываются. Что
+  печатать, решает менеджер, текст в запросе не передаётся. Менеджер молчит — клавиши пустые, метки «устарело» нет.
+  Спека — `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`.
+- `npm test` — vitest (e2e claude-wt идёт ~25 с: ждёт метку в реальном времени и гоняет собранный плагин);
   `npm run build:opendeck` — оба плагина в `dist-opendeck/<uuid>.sdPlugin`. Файл в сборке лежит по тому же пути, что в
   `opendeck/`. Всё из корня `opendeck/lib/` едет в httpbutton; общие файлы для claude-wt перечислены в
   `script/build-opendeck.mjs` поимённо — новый импорт добавлять и туда.
 - `script/opendeck-profile.mjs --migrate-slots` — перевод слотов профиля с `imageButton` на claude-wt; порядок — в README.
+  `--add-answers --base <файл> --out <файл>` ставит клавиши ответов 1–4 на пустые позиции (0–3 или
+  `--answer-positions`). Порядок: остановить OpenDeck → бэкап → правка → запуск (подробно — в README).
 - `script/streamdock-to-opendeck.mjs` + `opendeck/convert/` — конвертер профилей StreamDock → OpenDeck (маппинг действий, список «не перенесено»); порядок применения — в README.
 - Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--plugin httpbutton|claude-wt`, по умолчанию httpbutton; `--reload` перезапускает плагин, `--restart` — OpenDeck).
 

@@ -232,11 +232,11 @@ CASES = [  # (имя, текст, ожидаемые вопросы)
 
 **Interfaces:** Consumes: `ANSWER_ACTION`, `normalizeAnswerSettings`. Produces: `addAnswerKeys(profile, positions = [0, 1, 2, 3]): { profile, added: { position, key }[] }`; `--add-answers --base <файл> --out <файл>`. Позиции можно задать через `--answer-positions 0,1,2,3`.
 
-- [ ] **Step 1: Падающие тесты:** на позициях 0–3 появляются клавиши 1–4 с `pro.popstas.claude-wt.answer`, `context` `Keypad.<позиция>.0` и адресом по умолчанию, все остальные клавиши те же. Позиция занята → ошибка с её номером и ни одного изменения. Повторный запуск на уже добавленных клавишах ничего не меняет, `added` пуст. Не четыре позиции, повтор или позиция вне 0–17 → ошибка. CLI не меняет `--base`, вместе с `--migrate-slots` — ошибка.
-- [ ] **Step 2:** `npx vitest run opendeck/profile` → новые тесты падают.
-- [ ] **Step 3: Реализовать** через `buildActionInstance`. В README и `AGENTS.md` описать клавиши, команду и порядок: остановить OpenDeck → бэкап → правка → запуск. В описании плагина в `AGENTS.md` заменить фразу о будущем режиме ответов.
-- [ ] **Step 4:** `npx vitest run` и `npm run build:opendeck` → зелёные.
-- [ ] **Step 5: Commit** `feat(opendeck): put answer keys into a profile`. Push, PR.
+- [x] **Step 1: Падающие тесты:** на позициях 0–3 появляются клавиши 1–4 с `pro.popstas.claude-wt.answer`, `context` `Keypad.<позиция>.0` и адресом по умолчанию, все остальные клавиши те же. Позиция занята → ошибка с её номером и ни одного изменения. Повторный запуск на уже добавленных клавишах ничего не меняет, `added` пуст. Не четыре позиции, повтор или позиция вне 0–17 → ошибка. CLI не меняет `--base`, вместе с `--migrate-slots` — ошибка.
+- [x] **Step 2:** `npx vitest run opendeck/profile` → новые тесты падают.
+- [x] **Step 3: Реализовать** через `buildActionInstance`. В README и `AGENTS.md` описать клавиши, команду и порядок: остановить OpenDeck → бэкап → правка → запуск. В описании плагина в `AGENTS.md` заменить фразу о будущем режиме ответов.
+- [x] **Step 4:** `npx vitest run` и `npm run build:opendeck` → зелёные.
+- [x] **Step 5: Commit** `feat(opendeck): put answer keys into a profile`. Push, PR.
 
 ### Task 10: Деплой на Windows и живая проверка
 

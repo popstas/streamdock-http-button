@@ -5,9 +5,9 @@
 // carries a full copy of its action, with paths relative to the OpenDeck
 // config dir and slash-separated. Hand-writing that is error-prone, so this
 // module produces it and the tests pin the shape.
-import { buildClaudeWtManifest, SLOT_ACTION } from './claude-wt-manifest.mjs';
+import { ANSWER_ACTION, buildClaudeWtManifest, SLOT_ACTION } from './claude-wt-manifest.mjs';
 import { PLUGIN_DIR as CLAUDE_WT_DIR } from './lib/claude-wt/ids.mjs';
-import { normalizeSettings as normalizeSlotSettings } from './lib/claude-wt/settings.mjs';
+import { ANSWER_KEYS, normalizeAnswerSettings, normalizeSettings as normalizeSlotSettings } from './lib/claude-wt/settings.mjs';
 import { PLUGIN_DIR } from './lib/ids.mjs';
 import { DEFAULT_UPDATE_INTERVAL, normalizeSettings } from './lib/settings.mjs';
 import { buildManifest, IMAGE_BUTTON_ACTION } from './manifest.mjs';
@@ -177,6 +177,55 @@ export function migrateSlotKeys(profile) {
     return buildSlotKey(keyPosition, settings);
   });
   return { profile: { ...profile, keys }, migrated };
+}
+
+/**
+ * "Claude answer" key of the claude-wt plugin.
+ *
+ * @param {number} keyPosition 0..17, see {@link position}
+ * @param {{ key: number, managerUrl?: string }} settings
+ */
+export function buildAnswerKey(keyPosition, settings) {
+  return buildActionInstance({
+    position: keyPosition,
+    pluginDir: CLAUDE_WT_DIR,
+    pluginManifest: buildClaudeWtManifest(),
+    actionUuid: ANSWER_ACTION.UUID,
+    settings: normalizeAnswerSettings(settings)
+  });
+}
+
+/**
+ * Puts answer keys 1-4 on four empty positions, in this order. A key that is
+ * already there stays as it is, with its own settings; anything else on a
+ * position is an error. Everything is checked before anything is built.
+ *
+ * @template {{ keys?: any[] }} T
+ * @param {T} profile
+ * @param {number[]} [positions]
+ * @returns {{ profile: T, added: { position: number, key: number }[] }}
+ */
+export function addAnswerKeys(profile, positions = [0, 1, 2, 3]) {
+  const valid = positions.every((p) => Number.isInteger(p) && p >= 0 && p < KEY_COUNT);
+  if (!valid || positions.length !== ANSWER_KEYS.length || new Set(positions).size !== positions.length) {
+    throw new Error(`answer keys need ${ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, got: ${positions.join(', ')}`);
+  }
+
+  const keys = [...(profile.keys ?? [])];
+  const added = [];
+  positions.forEach((keyPosition, i) => {
+    const key = ANSWER_KEYS[i];
+    const current = keys[keyPosition];
+    if (!current) added.push({ position: keyPosition, key });
+    else if (current.action?.uuid !== ANSWER_ACTION.UUID || normalizeAnswerSettings(current.settings).key !== key) {
+      throw new Error(`position ${keyPosition} is occupied, no answer keys added`);
+    }
+  });
+  if (added.length === 0) return { profile, added };
+
+  while (keys.length < KEY_COUNT) keys.push(null);
+  for (const { position: keyPosition, key } of added) keys[keyPosition] = buildAnswerKey(keyPosition, { key });
+  return { profile: { ...profile, keys }, added };
 }
 
 /**

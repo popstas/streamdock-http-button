@@ -9,11 +9,15 @@
 // whatever their positions are; every other key stays as it was:
 //   node script/opendeck-profile.mjs --migrate-slots --base "Windows Controller.json" --out migrated.json
 //
+// Adds the four "Claude answer" keys of the same plugin on empty positions (0-3 by default):
+//   node script/opendeck-profile.mjs --add-answers --base "Windows Controller.json" --out answers.json
+//   node script/opendeck-profile.mjs --add-answers --answer-positions 12,13,14,15 --base ... --out ...
+//
 // Keys: index = row * 6 + column. On the HSV293S columns 0-4 hold the 15
 // screens; 5, 11 and 17 are the sixth column.
-import { readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { buildProfile, KEY_COUNT, migrateSlotKeys, slotSettings } from '../opendeck/profile.mjs';
+import { addAnswerKeys, buildProfile, KEY_COUNT, migrateSlotKeys, slotSettings } from '../opendeck/profile.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -23,7 +27,9 @@ const { values } = parseArgs({
     host: { type: 'string', default: '127.0.0.1' },
     port: { type: 'string', default: '9722' },
     interval: { type: 'string', default: '60000' },
-    'migrate-slots': { type: 'boolean', default: false }
+    'migrate-slots': { type: 'boolean', default: false },
+    'add-answers': { type: 'boolean', default: false },
+    'answer-positions': { type: 'string', default: '0,1,2,3' }
   }
 });
 
@@ -34,7 +40,34 @@ const output = (profile) => {
   else process.stdout.write(json);
 };
 
-if (values['migrate-slots']) {
+if (values['add-answers']) {
+  const usage = (message) => {
+    console.error(message);
+    process.exit(2);
+  };
+  if (values['migrate-slots']) usage('--add-answers and --migrate-slots are separate steps, run one at a time');
+  if (!values.base) usage('--add-answers needs --base <profile.json>');
+  if (values.out && existsSync(values.out) && realpathSync.native(values.out) === realpathSync.native(values.base)) {
+    usage('--out is the same file as --base, choose another one');
+  }
+
+  // Number('') is 0, so an empty item would silently become position 0.
+  const positions = values['answer-positions'].split(',').map((item) => (item.trim() ? Number(item) : NaN));
+  let result;
+  try {
+    result = addAnswerKeys(readProfile(values.base), positions);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  output(result.profile);
+  const { added } = result;
+  console.error(
+    added.length
+      ? `added ${added.length} answer keys: ${added.map(({ position, key }) => `${position} -> key ${key}`).join(', ')}`
+      : 'the answer keys are already there, the profile is the same'
+  );
+} else if (values['migrate-slots']) {
   if (!values.base) {
     console.error('--migrate-slots needs --base <profile.json>');
     process.exit(2);
