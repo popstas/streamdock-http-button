@@ -7,6 +7,9 @@ import { ANSWER_KEYS, normalizeAnswerSettings } from './settings.mjs';
  * @typedef {{ version: string, pictures: Map<number, string> }} Frame what the manager shows on the answer keys
  */
 
+/** What may become of an accepted press. */
+const RESULTS = ['sent', 'refused', 'unclear', 'dropped'];
+
 const encoder = new TextEncoder();
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
 
@@ -48,7 +51,8 @@ const keyPicture = ({ frame, stale }, { key }) => (stale ? BLANK_SVG : (frame?.p
  * One controller serves every "Claude answer" key. It is built like
  * createSlotController (one poll per manager, `draw` sends what changed), but
  * the answer to a press carries the next keys, so they are drawn without
- * waiting for a poll.
+ * waiting for a poll. The manager types the answer later, and a separate
+ * request in the background brings the result.
  *
  * @param {Parameters<typeof import('./controller.mjs').createSlotController>[0]} deps
  */
@@ -70,9 +74,10 @@ export function createAnswersController({
 
   /**
    * Managers by address. One outlives its keys, so a key that comes back
-   * (profile switch) is drawn from memory.
+   * (profile switch) is drawn from memory. `refresh` is a poll owed after the
+   * press that waits for its answer now.
    *
-   * @type {Map<string, { url: string, timer: any, frame: Frame | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number, pressing: boolean }>}
+   * @type {Map<string, { url: string, timer: any, frame: Frame | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number, pressing: boolean, refresh: boolean }>}
    */
   const managers = new Map();
 
@@ -80,7 +85,18 @@ export function createAnswersController({
     const url = key.settings.managerUrl;
     let manager = managers.get(url);
     if (!manager) {
-      manager = { url, timer: null, frame: null, etag: null, lastAnswerAt: 0, stale: false, lastError: null, seq: 0, pressing: false };
+      manager = {
+        url,
+        timer: null,
+        frame: null,
+        etag: null,
+        lastAnswerAt: 0,
+        stale: false,
+        lastError: null,
+        seq: 0,
+        pressing: false,
+        refresh: false
+      };
       managers.set(url, manager);
     }
     return manager;
@@ -196,6 +212,55 @@ export function createAnswersController({
     return { picture: keyPicture(manager, key.settings), version: manager.frame?.version };
   };
 
+  /**
+   * Polls out of turn. The answer to a press under way may be older than the
+   * rollback, and it drops the polls started before it, so the poll comes after.
+   */
+  const refresh = (manager) => {
+    if (manager.timer === null) return;
+    if (manager.pressing) manager.refresh = true;
+    else poll(manager);
+  };
+
+  /** Answers when the press is typed or given up. Throws when that stays unknown. */
+  const fetchResult = async (manager, version) => {
+    const response = await fetchFn(`${manager.url}/claude-wt/answers/result?v=${encodeURIComponent(version)}`, {
+      signal: AbortSignal.timeout(PRESS_TIMEOUT_MS),
+      cache: 'no-store'
+    });
+    if (response.status !== 200) {
+      await drain(response);
+      throw new Error(response.status === 404 ? 'unknown press' : `answered ${response.status}`);
+    }
+    const body = await response.json();
+    if (!RESULTS.includes(body?.result)) throw new Error('unexpected answer about the press');
+    return { result: body.result, reason: typeof body.reason === 'string' ? body.reason : '' };
+  };
+
+  /**
+   * Waits for the result of an accepted press in the background, so it never
+   * rejects. Keys come only from a poll: a result may be older than what is
+   * shown now.
+   *
+   * @param {{ version: string, context: string, key: number, startedAt: number }} press `version` is the one it was sent with
+   * @returns {Promise<void>}
+   */
+  const watchResult = async (manager, { version, context, key, startedAt }) => {
+    const { result, reason } = await fetchResult(manager, version).catch((error) => ({
+      result: 'no result',
+      reason: errorText(error)
+    }));
+    const took = `${now() - startedAt} ms`;
+    if (result === 'sent') {
+      log(`${manager.url}: press of key ${key} sent in ${took}`);
+      return;
+    }
+    log(`${manager.url}: press of key ${key} rolled back in ${took}: ${result}${reason ? ` (${reason})` : ''}`);
+    // Dropped because of an earlier press, and the alert is on the key of that one.
+    if (result !== 'dropped' && keys.has(context)) send({ event: 'showAlert', context });
+    refresh(manager);
+  };
+
   const press = async (context) => {
     const pressed = keys.get(context);
     if (!pressed) return;
@@ -213,7 +278,10 @@ export function createAnswersController({
     }
     // Dropped, not queued: by the time of the answer the keys mean something
     // else. Set before any await, on the manager: any of its keys counts.
-    if (manager.pressing) return;
+    if (manager.pressing) {
+      log(`${manager.url}: press of key ${key} dropped: the previous press is not answered yet`);
+      return;
+    }
     manager.pressing = true;
 
     const startedAt = now();
@@ -230,14 +298,23 @@ export function createAnswersController({
       } catch (error) {
         throw new Error(`answered ${response.status}: ${errorText(error)}`);
       }
-      // Polls started before this moment, during the press too, know less than
-      // this answer. They are dropped, and their ETag goes with them.
+      // Polls started before this moment, during the press too, may know less
+      // than this answer. They are dropped, and their ETag goes with them. If a
+      // rollback came after this answer was made, a result brings another poll.
       manager.seq++;
-      const redrawn = accept(manager, { frame, etag: null });
+      const redrawn = accept(manager, { frame, etag: null }).join(', ') || 'none';
+      const took = `${now() - startedAt} ms`;
+      if (response.status === 200 && body.queued === true) {
+        log(`${manager.url}: press of key ${key} shown in ${took}, setImage for keys: ${redrawn}`);
+        // Not awaited: the next press must not wait for it.
+        watchResult(manager, { version, context, key, startedAt });
+        return;
+      }
+      // Not accepted, or an older manager that has typed it already and knows no results.
       const reason = body.reason ? ` (${body.reason})` : '';
       log(
         `${manager.url}: press of key ${key} answered ${response.status}${reason}, ` +
-          `setImage for keys: ${redrawn.join(', ') || 'none'} in ${now() - startedAt} ms`
+          `setImage for keys: ${redrawn} in ${took}`
       );
       // A 409 without a reason is an outdated or a repeated press: the new keys say it all.
       if (reason || (!response.ok && response.status !== 409)) send({ event: 'showAlert', context });
@@ -246,6 +323,10 @@ export function createAnswersController({
       send({ event: 'showAlert', context });
     } finally {
       manager.pressing = false;
+      if (manager.refresh) {
+        manager.refresh = false;
+        refresh(manager);
+      }
     }
   };
 
