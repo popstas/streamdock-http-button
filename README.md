@@ -217,7 +217,8 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
 #### Answer keys
 
 Four "Claude answer" keys show the options of the current question of the agent in the active window (`1a 1b 1c 1d`),
-question by question, then Enter on key 1. A press makes the manager type the option (`1a `) into the terminal.
+question by question, then Enter on the key of the last answer. A press makes the manager type the option (`1a `)
+into the terminal.
 Spec: `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`. Key settings: `key` (1-4) and `managerUrl`
 (same default). It needs a windows11-manager that serves `/claude-wt/answers`, which answers only to requests from its
 own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the keys go blank after about 10 s.
