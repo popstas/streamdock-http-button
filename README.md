@@ -227,15 +227,31 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
 - A press counts only if the key shows the same picture of the same version on `keyDown` and on `keyUp`. Otherwise a
   push that began on `1a` and ended on Enter would send Enter. A dropped press is a line in the log.
 - `keyUp` sends `POST /claude-wt/answers/K/press?v=<version>` without a body: what to type is up to the manager. Until it
-  is answered (timeout 10 s), other presses on keys of this manager are dropped. So is a press on a blank key (a picture
-  without `<text`).
-- The answer to a press carries the new keys, also on `409` and `500`. They are drawn at once, and polls started before
-  that are dropped, so the previous question does not come back.
-- OpenDeck's alert: the manager gave a reason for refusing, answered `500`, gave an unreadable answer or none. A `409` without a
-  reason (an outdated or a repeated press) only updates the keys.
+  is answered (timeout 10 s), other presses on keys of this manager are dropped, with a line in the log. A press on a
+  blank key (a picture without `<text`) is dropped too, without a line.
+- The answer to a press carries the new keys, also on `409`. They are drawn at once, and polls started before that are
+  dropped, so the previous question does not come back.
+- An accepted press (`200` with `queued: true`) is answered before anything is typed: the next step is shown at once and
+  its keys can be pressed. What became of the press comes from one more request in the background,
+  `GET /claude-wt/answers/result?v=<version the press was sent with>` (timeout 10 s):
+  - `sent`: only a line in the log;
+  - `refused` or `unclear`: the manager has gone back to the first step it has not confirmed. OpenDeck's alert on the
+    pressed key, and the keys are polled at once;
+  - `dropped` (an earlier press failed, so this one was not typed): the same poll without an alert;
+  - no result (`404`, another status, an unreadable answer, an error or a timeout): the same alert and poll. It is not
+    known whether the press was typed, although the log calls this a rollback too.
+
+  Keys are never taken from a result. While another press waits for its answer, the poll is put off until right after it.
+  A press is never repeated.
+- An older manager types first and answers without `queued`. Its `500` may carry keys too. It is not asked for a result.
+- OpenDeck's alert on the answer to a press itself: the manager gave a reason for refusing, answered `500`, gave an
+  unreadable answer or none. A `409` without a reason (an outdated or a repeated press) only updates the keys.
 - No successful answer for about 10 s (the same limit as on slots): the keys go blank, nothing is sent. The first
   successful answer (`304` too) brings the pictures back.
-- Log: `press of key 2 answered 200, setImage for keys: 1, 2, 3 in 120 ms`, the time from `keyUp` to `setImage`.
+- Log: `press of key 2 shown in 12 ms, setImage for keys: 1, 2, 3`, then `press of key 2 sent in 150 ms` or
+  `press of key 2 rolled back in 150 ms: refused (<reason>)` (or `unclear (<reason>)`, `dropped`, `no result (<error>)`).
+  Both times are from `keyUp`. Any other answer with keys, from an older manager too, is one line:
+  `press of key 2 answered 409, setImage for keys: 1, 2, 3 in 12 ms`.
 
 #### Adding the answer keys to a profile
 

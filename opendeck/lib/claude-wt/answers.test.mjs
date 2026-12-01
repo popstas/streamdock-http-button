@@ -18,6 +18,15 @@ const deferred = () => {
   const promise = new Promise((res, rej) => ([resolve, reject] = [res, rej]));
   return { promise, resolve, reject };
 };
+const isResult = (url) => url.includes('/answers/result?');
+/** Answer to an accepted press: the next step, which is not typed yet. */
+const queued = (...args) => ({ status: 200, body: { ...frame(...args), queued: true } });
+/** Answer about what became of a press. */
+const outcome = (result, reason) => ({ status: 200, body: { result, reason } });
+/** Work in the background has no promise to wait for. */
+const settle = async () => {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+};
 const frameResponse = (body) => Response.json(body, { headers: { etag: `"${body.version}"` } });
 
 /** windows11-manager as the spec describes it. */
@@ -27,18 +36,25 @@ function fakeManager() {
     down: false,
     /** Answer to a press: status and body. */
     press: () => ({ status: 200, body: manager.frame }),
+    /** What became of a press: status and body, or a whole Response. */
+    result: async () => ({ status: 200, body: { result: 'sent' } }),
     calls: [],
-    fetch: vi.fn(async (_url, init = {}) => {
+    fetch: vi.fn(async (url, init = {}) => {
       if (manager.down) throw new Error('connect ECONNREFUSED');
       if (init.method === 'POST') {
         const { status, body } = manager.press();
         return Response.json(body, { status });
       }
+      if (isResult(url)) {
+        const answer = await manager.result(url);
+        return answer instanceof Response ? answer : Response.json(answer.body, { status: answer.status });
+      }
       const etag = `"${manager.frame.version}"`;
       if (init.headers?.['If-None-Match'] === etag) return new Response(null, { status: 304, headers: { etag } });
       return frameResponse(manager.frame);
     }),
-    gets: () => manager.calls.filter((call) => call.method === 'GET'),
+    gets: () => manager.calls.filter((call) => call.method === 'GET' && !isResult(call.url)),
+    results: () => manager.calls.filter((call) => isResult(call.url)),
     posts: () => manager.calls.filter((call) => call.method === 'POST')
   };
   return manager;
@@ -473,6 +489,502 @@ describe('claude-wt answers controller', () => {
       manager.frame = frame('v3');
       await tick();
       expect(shown()).toEqual({ 1: 'blank', 2: 'blank', 3: 'blank', 4: 'blank' });
+    });
+  });
+
+  describe('an accepted press', () => {
+    const resultUrl = (version) => `${ANSWERS_URL}/result?v=${version}`;
+    const pressUrl = (key, version) => `${ANSWERS_URL}/${key}/press?v=${version}`;
+    const lines = () => log.mock.calls.map(([line]) => line);
+    const logged = (text) => vi.waitFor(() => expect(lines().join('\n')).toContain(text), { interval: 1 });
+    /** The log line comes first, then the alert and the poll. */
+    const finished = async (text = 'rolled back in') => {
+      await logged(text);
+      await settle();
+    };
+    /** Results are given by hand, by the version of the press. */
+    const holdResults = (...versions) => {
+      const held = Object.fromEntries(versions.map((version) => [version, deferred()]));
+      manager.result = (url) => held[new URL(url).searchParams.get('v')].promise;
+      return held;
+    };
+    /** Answers to the next presses, in order. */
+    const answerPresses = (...answers) => {
+      manager.press = () => answers.shift();
+    };
+    const disappear = (...numbers) => numbers.forEach((n) => controller.handle(event('willDisappear', n)));
+    const BACK = frame('v1-back', '1a', '1b');
+    const BACK_SHOWN = { 1: '1a', 2: '1b', 3: 'blank', 4: 'blank' };
+
+    it('draws the next step and takes presses before the result', async () => {
+      await appearAll();
+      const results = holdResults('v1', 'v2');
+      answerPresses(queued('v2', '2a', '2b'), queued('v3', 'Enter'));
+      await press(1);
+      expect(shown()).toEqual({ 1: '2a', 2: '2b', 3: 'blank', 4: 'blank' });
+      await press(1);
+      expect(shown()).toEqual({ 1: 'Enter', 2: 'blank', 3: 'blank', 4: 'blank' });
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(1, 'v1'), pressUrl(1, 'v2')]);
+
+      results.v1.resolve(outcome('sent'));
+      results.v2.resolve(outcome('sent'));
+      await settle();
+      expect(manager.results().map((call) => call.url)).toEqual([resultUrl('v1'), resultUrl('v2')]);
+    });
+
+    it('sent: one log line, no alert, no extra poll', async () => {
+      await appearAll();
+      log.mockClear();
+      const gets = manager.gets().length;
+      manager.press = () => {
+        clock += 12;
+        return queued('v2', '2a', '2b');
+      };
+      manager.result = async () => {
+        clock += 138;
+        // Nothing but the result counts here.
+        return { status: 200, body: { result: 'sent', ...frame('v9', 'old') } };
+      };
+      await press(1);
+      await finished('sent in');
+      expect(lines()).toEqual([
+        `${BASE}: press of key 1 shown in 12 ms, setImage for keys: 1, 2`,
+        `${BASE}: press of key 1 sent in 150 ms`
+      ]);
+      expect(alerts()).toEqual([]);
+      expect(manager.gets()).toHaveLength(gets);
+      expect(shown()).toMatchObject({ 1: '2a', 2: '2b' });
+    });
+
+    it.each([
+      ['refused', 'the window changed'],
+      ['unclear', 'look at the input']
+    ])('%s: alert on the pressed key and one poll, which brings the keys', async (result, reason) => {
+      await appearAll();
+      const gets = manager.gets().length;
+      const results = holdResults('v1');
+      answerPresses(queued('v2', '2a', '2b'), { status: 409, body: BACK });
+      await press(2);
+      manager.frame = BACK;
+      const poll = holdNext();
+      results.v1.resolve({ status: 200, body: { result, reason, ...frame('v9', 'old') } });
+      await finished();
+      expect(alerts()).toEqual([{ event: 'showAlert', context: ctx(2) }]);
+      expect(manager.gets()).toHaveLength(gets + 1);
+      expect(shown()).toMatchObject({ 1: '2a', 2: '2b' }); // keys of the result are not taken
+
+      poll.resolve(frameResponse(BACK));
+      await settle();
+      expect(shown()).toEqual(BACK_SHOWN);
+      expect(manager.gets()).toHaveLength(gets + 1);
+      await press(1);
+      expect(manager.posts().at(-1).url).toBe(pressUrl(1, 'v1-back'));
+      expect(alerts()).toHaveLength(1);
+    });
+
+    it('dropped: no alert, one poll', async () => {
+      await appearAll();
+      const gets = manager.gets().length;
+      answerPresses(queued('v2', '2a', '2b'));
+      manager.result = async () => {
+        manager.frame = BACK;
+        return outcome('dropped');
+      };
+      await press(1);
+      await finished();
+      expect(alerts()).toEqual([]);
+      expect(manager.gets()).toHaveLength(gets + 1);
+      expect(shown()).toEqual(BACK_SHOWN);
+    });
+
+    it.each([
+      ['404', 'unknown press', () => Response.json({ error: 'Unknown press' }, { status: 404 })],
+      ['403', 'answered 403', () => Response.json({ error: 'Forbidden' }, { status: 403 })],
+      ['500 that says sent', 'answered 500', () => Response.json({ result: 'sent' }, { status: 500 })],
+      ['202 that says sent', 'answered 202', () => Response.json({ result: 'sent' }, { status: 202 })],
+      ['not JSON', 'is not valid JSON', () => new Response('nope')],
+      ['null', 'unexpected answer about the press', () => Response.json(null)],
+      ['no result in it', 'unexpected answer about the press', () => Response.json(frame('v9', 'old'))],
+      ['a result nobody knows', 'unexpected answer about the press', () => Response.json({ result: 'typed' })],
+      ['network error', 'connect ECONNREFUSED', () => Promise.reject(new Error('connect ECONNREFUSED'))],
+      ['timeout', 'aborted due to timeout', () => Promise.reject(new DOMException('aborted due to timeout', 'TimeoutError'))],
+      [
+        'connection lost in the body',
+        'terminated',
+        () => new Response(new ReadableStream({ start: (stream) => stream.error(new TypeError('terminated')) }))
+      ]
+    ])('no result (%s): alert and one poll', async (_name, text, answer) => {
+      await appearAll();
+      log.mockClear();
+      const gets = manager.gets().length;
+      manager.press = () => {
+        clock += 12;
+        return queued('v2', '2a', '2b');
+      };
+      manager.result = async () => {
+        clock += 138;
+        manager.frame = BACK;
+        return answer();
+      };
+      await press(1);
+      await finished();
+      expect(lines()[1].startsWith(`${BASE}: press of key 1 rolled back in 150 ms: no result (`)).toBe(true);
+      expect(lines()[1].endsWith(`${text})`)).toBe(true);
+      expect(alerts()).toEqual([{ event: 'showAlert', context: ctx(1) }]);
+      expect(manager.gets()).toHaveLength(gets + 1);
+      expect(manager.results()).toHaveLength(1);
+      expect(shown()).toEqual(BACK_SHOWN);
+    });
+
+    it.each([
+      ['refused (the window changed)', outcome('refused', 'the window changed')],
+      ['unclear (look at the input)', outcome('unclear', 'look at the input')],
+      ['refused', outcome('refused', { toString: null })], // a reason that is not a text is left out
+      ['dropped', outcome('dropped')],
+      ['no result (unknown press)', { status: 404, body: { error: 'Unknown press' } }]
+    ])('logs a rollback with its time: %s', async (text, answer) => {
+      await appearAll();
+      log.mockClear();
+      manager.press = () => {
+        clock += 12;
+        return queued('v2', '1a', '1b');
+      };
+      manager.result = async () => {
+        clock += 138;
+        manager.frame = BACK;
+        return answer;
+      };
+      await press(1);
+      await finished();
+      expect(lines()).toEqual([
+        `${BASE}: press of key 1 shown in 12 ms, setImage for keys: none`,
+        `${BASE}: press of key 1 rolled back in 150 ms: ${text}`,
+        `${BASE}: answers version v1-back, setImage for keys: none`
+      ]);
+    });
+
+    it('logs every press with its own key and start time', async () => {
+      await appearAll();
+      log.mockClear();
+      const results = holdResults('v1', 'v2');
+      answerPresses(queued('v2', '2a', '2b'), queued('v3', 'Enter'));
+      await press(1);
+      clock += 100;
+      await press(2);
+      clock += 50;
+      results.v2.resolve(outcome('sent'));
+      await logged('key 2 sent');
+      clock += 20;
+      results.v1.resolve(outcome('sent'));
+      await logged('key 1 sent');
+      expect(lines().slice(2)).toEqual([`${BASE}: press of key 2 sent in 50 ms`, `${BASE}: press of key 1 sent in 170 ms`]);
+    });
+
+    describe('a rollback during another press', () => {
+      const endings = [
+        ['the old step', (post) => post.resolve(Response.json(queued('v4', '4a', '4b').body))],
+        ['a 409 with the old step', (post) => post.resolve(Response.json(frame('v3', '3a', '3b'), { status: 409 }))],
+        ['an error', (post) => post.reject(new Error('connect ECONNRESET'))]
+      ];
+
+      it.each(endings)('polls once after that press, answered with %s', async (_name, finish) => {
+        await appearAll();
+        const results = holdResults('v1', 'v2', 'v3');
+        answerPresses(queued('v2', '2a', '2b'), queued('v3', '3a', '3b'));
+        await press(1);
+        await press(1);
+        const gets = manager.gets().length;
+        const post = holdNext();
+        const pressing = press(2);
+
+        manager.frame = BACK;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished('rolled back in 0 ms: refused');
+        results.v2.resolve(outcome('dropped'));
+        await finished('rolled back in 0 ms: dropped');
+        expect(alerts()).toEqual([{ event: 'showAlert', context: ctx(1) }]);
+        expect(manager.gets()).toHaveLength(gets); // not yet
+
+        finish(post);
+        await pressing;
+        await settle();
+        expect(manager.gets()).toHaveLength(gets + 1); // two results, one poll
+        expect(shown()).toEqual(BACK_SHOWN);
+
+        // The poll is not owed any more, and the next press goes by its keys.
+        answerPresses({ status: 409, body: BACK });
+        await press(1);
+        await settle();
+        expect(manager.posts().at(-1).url).toBe(pressUrl(1, 'v1-back'));
+        expect(manager.gets()).toHaveLength(gets + 1);
+
+        results.v3.resolve(outcome('dropped'));
+        await settle();
+      });
+
+      it('polls again when that press turns out to be dropped', async () => {
+        await appearAll();
+        const results = holdResults('v1', 'v2');
+        answerPresses(queued('v2', '2a', '2b'));
+        await press(1);
+        const gets = manager.gets().length;
+        const post = holdNext();
+        const pressing = press(1);
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        post.resolve(Response.json(queued('v3', '3a').body));
+        await pressing;
+        await settle();
+        expect(manager.gets()).toHaveLength(gets + 1);
+
+        manager.frame = BACK;
+        results.v2.resolve(outcome('dropped'));
+        await finished(': dropped');
+        expect(manager.gets()).toHaveLength(gets + 2);
+        expect(shown()).toEqual(BACK_SHOWN);
+      });
+
+      describe('that comes while all keys are gone', () => {
+        const OLD = frame('v3', '3a', '3b');
+
+        /** The second press waits for its answer, and the first one is refused when no key is visible. */
+        const rollBackWithoutKeys = async () => {
+          await appearAll();
+          const results = holdResults('v1', 'v2');
+          answerPresses(queued('v2', '2a', '2b'));
+          await press(1);
+          const post = holdNext();
+          const pressing = press(2);
+          disappear(1, 2, 3, 4);
+          const gets = manager.gets().length;
+          manager.frame = BACK;
+          results.v1.resolve(outcome('refused', 'the window changed'));
+          await finished();
+          expect(manager.gets()).toHaveLength(gets);
+          return { post, pressing };
+        };
+
+        it.each([
+          ['a 409 with the old step', () => Response.json(OLD, { status: 409 })],
+          ['the old step', () => Response.json({ ...OLD, queued: true })]
+        ])('polls once after that press when they are back by then, answered with %s', async (_name, answer) => {
+          const { post, pressing } = await rollBackWithoutKeys();
+          await appearAll(); // has a poll of its own, older than the answer to the press
+          expect(shown()).toEqual(BACK_SHOWN);
+
+          const gets = manager.gets().length;
+          sent.length = 0;
+          post.resolve(answer());
+          await pressing;
+          await settle();
+          expect(manager.gets()).toHaveLength(gets + 1);
+          // The answer to the press brings the old step, and the poll replaces it.
+          expect(drawn()).toEqual([
+            [ctx(1), '3a'],
+            [ctx(2), '3b'],
+            [ctx(1), '1a'],
+            [ctx(2), '1b']
+          ]);
+        });
+
+        it('does not poll after that press when they are not back', async () => {
+          const { post, pressing } = await rollBackWithoutKeys();
+          const gets = manager.gets().length;
+          post.resolve(Response.json(OLD, { status: 409 }));
+          await pressing;
+          await settle();
+          expect(manager.gets()).toHaveLength(gets);
+
+          // Coming back later brings only the usual poll: nothing is owed any more.
+          await appearAll();
+          await settle();
+          expect(manager.gets()).toHaveLength(gets + 1);
+          expect(shown()).toEqual(BACK_SHOWN);
+        });
+      });
+    });
+
+    describe('a poll started before the rollback does not bring the old step back', () => {
+      const OLD = frame('v2', '2a', '2b');
+      const expectRolledBack = async () => {
+        expect(shown()).toEqual(BACK_SHOWN);
+        await tick();
+        expect(manager.gets().at(-1).ifNoneMatch).toBe('"v1-back"');
+        await press(1);
+        expect(manager.posts().at(-1).url).toBe(pressUrl(1, 'v1-back'));
+      };
+
+      it('when no press waits for its answer', async () => {
+        await appearAll();
+        const results = holdResults('v1');
+        answerPresses(queued('v2', '2a', '2b'), { status: 200, body: BACK });
+        await press(1);
+        const poll = holdNext();
+        const polling = tick();
+        manager.frame = BACK;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        poll.resolve(frameResponse(OLD));
+        await polling;
+        await expectRolledBack();
+      });
+
+      it('when it started during another press', async () => {
+        await appearAll();
+        const results = holdResults('v1');
+        answerPresses(queued('v2', '2a', '2b'), { status: 200, body: BACK });
+        await press(1);
+        const post = holdNext();
+        const pressing = press(1);
+        const poll = holdNext();
+        const polling = tick();
+        manager.frame = BACK;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        post.resolve(Response.json(OLD, { status: 409 }));
+        await pressing;
+        await settle();
+        poll.resolve(frameResponse(OLD));
+        await polling;
+        await expectRolledBack();
+      });
+    });
+
+    it('an old manager without queued works as before', async () => {
+      await appearAll();
+      log.mockClear();
+      manager.press = () => {
+        clock += 120;
+        return { status: 200, body: frame('v2', '2a', '2b') };
+      };
+      await press(1);
+      await settle();
+      expect(lines()).toEqual([`${BASE}: press of key 1 answered 200, setImage for keys: 1, 2 in 120 ms`]);
+      expect(manager.results()).toEqual([]);
+    });
+
+    it.each([
+      ['409', { status: 409, body: frame('v2', '2a') }],
+      ['409 with a reason', { status: 409, body: { ...frame('v2', '2a'), reason: 'the window changed' } }],
+      ['409 that says queued', { ...queued('v2', '2a'), status: 409 }],
+      ['500', { status: 500, body: { error: 'Internal error' } }],
+      ['403', { status: 403, body: { error: 'Forbidden' } }]
+    ])('%s asks for no result', async (_name, answer) => {
+      await appearAll();
+      const gets = manager.gets().length;
+      answerPresses(answer);
+      await press(1);
+      await settle();
+      expect(manager.results()).toEqual([]);
+      expect(manager.gets()).toHaveLength(gets);
+      expect(manager.posts()).toHaveLength(1);
+    });
+
+    describe('a key that is gone gets no alert', () => {
+      it('and the rest are polled', async () => {
+        await appearAll();
+        const results = holdResults('v1');
+        answerPresses(queued('v2', '2a', '2b'));
+        await press(1);
+        disappear(1);
+        const gets = manager.gets().length;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        expect(alerts()).toEqual([]);
+        expect(manager.gets()).toHaveLength(gets + 1);
+      });
+
+      it('without visible keys there is no poll', async () => {
+        await appearAll();
+        const results = holdResults('v1');
+        answerPresses(queued('v2', '2a', '2b'));
+        await press(1);
+        disappear(1, 2, 3, 4);
+        const gets = manager.gets().length;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        expect(alerts()).toEqual([]);
+        expect(manager.gets()).toHaveLength(gets);
+      });
+
+      it('without visible keys there is no poll after another press either', async () => {
+        await appearAll();
+        const results = holdResults('v1');
+        answerPresses(queued('v2', '2a', '2b'));
+        await press(1);
+        const post = holdNext();
+        const pressing = press(1);
+        const gets = manager.gets().length;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        disappear(1, 2, 3, 4);
+        post.resolve(Response.json(frame('v3', '3a'), { status: 409 }));
+        await pressing;
+        await settle();
+        expect(manager.gets()).toHaveLength(gets);
+      });
+    });
+
+    describe('a key pushed before the step changed and released after is not sent', () => {
+      const expectDropped = () => {
+        expect(lines()).toContain(`${BASE}: press of key 1 dropped: the key changed while it was held down`);
+      };
+
+      it('when the next step is shown', async () => {
+        await appearAll();
+        const post = holdNext();
+        const pressing = press(1);
+        pushDown(1);
+        post.resolve(Response.json(queued('v2', 'Enter').body));
+        await pressing;
+        await release(1);
+        await settle();
+        expect(manager.posts()).toHaveLength(1);
+        expectDropped();
+      });
+
+      it.each([
+        ['another question', BACK],
+        ['the same picture', frame('v2-back', '2a', '2b')]
+      ])('when the rollback shows %s', async (_name, back) => {
+        await appearAll();
+        const results = holdResults('v1');
+        answerPresses(queued('v2', '2a', '2b'));
+        await press(1);
+        pushDown(1);
+        manager.frame = back;
+        results.v1.resolve(outcome('refused', 'the window changed'));
+        await finished();
+        await release(1);
+        expect(manager.posts()).toHaveLength(1);
+        expectDropped();
+      });
+    });
+
+    it('logs a press dropped while the previous one is not answered', async () => {
+      await appearAll();
+      log.mockClear();
+      const post = holdNext();
+      const pressing = press(1);
+      await press(2);
+      expect(lines()).toEqual([`${BASE}: press of key 2 dropped: the previous press is not answered yet`]);
+      expect(manager.posts()).toHaveLength(1);
+      post.resolve(Response.json(frame('v2', '2a')));
+      await pressing;
+    });
+
+    it('gives the result 10 s', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      manager.frame = frame('v 1&x', '1a');
+      await appear(1);
+      answerPresses(queued('v2', '2a'));
+      await press(1);
+      await finished('sent in');
+      expect(timeout.mock.calls).toEqual([[1500], [10000], [10000]]);
+      const [url, init] = manager.fetch.mock.calls.at(-1);
+      expect(url).toBe(resultUrl('v%201%26x'));
+      expect(init).toEqual({ signal: timeout.mock.results[2].value, cache: 'no-store' });
+      timeout.mockRestore();
     });
   });
 
