@@ -215,11 +215,12 @@ export function createAnswersController({
   /**
    * Polls out of turn. The answer to a press under way may be older than the
    * rollback, and it drops the polls started before it, so the poll comes after.
+   * Keys that are gone now may be back by then, so only the poll itself needs
+   * visible keys.
    */
   const refresh = (manager) => {
-    if (manager.timer === null) return;
     if (manager.pressing) manager.refresh = true;
-    else poll(manager);
+    else if (manager.timer !== null) poll(manager);
   };
 
   /** Answers when the press is typed or given up. Throws when that stays unknown. */

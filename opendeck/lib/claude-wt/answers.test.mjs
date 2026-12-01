@@ -512,6 +512,7 @@ describe('claude-wt answers controller', () => {
     const answerPresses = (...answers) => {
       manager.press = () => answers.shift();
     };
+    const disappear = (...numbers) => numbers.forEach((n) => controller.handle(event('willDisappear', n)));
     const BACK = frame('v1-back', '1a', '1b');
     const BACK_SHOWN = { 1: '1a', 2: '1b', 3: 'blank', 4: 'blank' };
 
@@ -742,6 +743,65 @@ describe('claude-wt answers controller', () => {
         expect(manager.gets()).toHaveLength(gets + 2);
         expect(shown()).toEqual(BACK_SHOWN);
       });
+
+      describe('that comes while all keys are gone', () => {
+        const OLD = frame('v3', '3a', '3b');
+
+        /** The second press waits for its answer, and the first one is refused when no key is visible. */
+        const rollBackWithoutKeys = async () => {
+          await appearAll();
+          const results = holdResults('v1', 'v2');
+          answerPresses(queued('v2', '2a', '2b'));
+          await press(1);
+          const post = holdNext();
+          const pressing = press(2);
+          disappear(1, 2, 3, 4);
+          const gets = manager.gets().length;
+          manager.frame = BACK;
+          results.v1.resolve(outcome('refused', 'the window changed'));
+          await finished();
+          expect(manager.gets()).toHaveLength(gets);
+          return { post, pressing };
+        };
+
+        it.each([
+          ['a 409 with the old step', () => Response.json(OLD, { status: 409 })],
+          ['the old step', () => Response.json({ ...OLD, queued: true })]
+        ])('polls once after that press when they are back by then, answered with %s', async (_name, answer) => {
+          const { post, pressing } = await rollBackWithoutKeys();
+          await appearAll(); // has a poll of its own, older than the answer to the press
+          expect(shown()).toEqual(BACK_SHOWN);
+
+          const gets = manager.gets().length;
+          sent.length = 0;
+          post.resolve(answer());
+          await pressing;
+          await settle();
+          expect(manager.gets()).toHaveLength(gets + 1);
+          // The answer to the press brings the old step, and the poll replaces it.
+          expect(drawn()).toEqual([
+            [ctx(1), '3a'],
+            [ctx(2), '3b'],
+            [ctx(1), '1a'],
+            [ctx(2), '1b']
+          ]);
+        });
+
+        it('does not poll after that press when they are not back', async () => {
+          const { post, pressing } = await rollBackWithoutKeys();
+          const gets = manager.gets().length;
+          post.resolve(Response.json(OLD, { status: 409 }));
+          await pressing;
+          await settle();
+          expect(manager.gets()).toHaveLength(gets);
+
+          // Coming back later brings only the usual poll: nothing is owed any more.
+          await appearAll();
+          await settle();
+          expect(manager.gets()).toHaveLength(gets + 1);
+          expect(shown()).toEqual(BACK_SHOWN);
+        });
+      });
     });
 
     describe('a poll started before the rollback does not bring the old step back', () => {
@@ -821,8 +881,6 @@ describe('claude-wt answers controller', () => {
     });
 
     describe('a key that is gone gets no alert', () => {
-      const disappear = (...numbers) => numbers.forEach((n) => controller.handle(event('willDisappear', n)));
-
       it('and the rest are polled', async () => {
         await appearAll();
         const results = holdResults('v1');

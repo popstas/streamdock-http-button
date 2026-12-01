@@ -243,7 +243,7 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
 
   Keys are never taken from a result. While another press waits for its answer, the poll is put off until right after it.
   A press is never repeated.
-- An older manager types first and answers without `queued`, its `500` may carry keys too. It is not asked for a result.
+- An older manager types first and answers without `queued`. Its `500` may carry keys too. It is not asked for a result.
 - OpenDeck's alert on the answer to a press itself: the manager gave a reason for refusing, answered `500`, gave an
   unreadable answer or none. A `409` without a reason (an outdated or a repeated press) only updates the keys.
 - No successful answer for about 10 s (the same limit as on slots): the keys go blank, nothing is sent. The first
