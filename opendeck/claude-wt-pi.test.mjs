@@ -88,11 +88,19 @@ describe.each([
   // The slot inspector leaves the field as typed.
   if (page === 'claude-answer-pi') it('shows the key that is really saved once the field is left', () => {
     connect({});
-    field('key').value = '5';
+    field('key').value = '6';
     field('key').dispatchEvent(new dom.window.Event('input'));
-    expect(field('key').value).toBe('5'); // not while typing
+    expect(field('key').value).toBe('6'); // not while typing
     field('key').dispatchEvent(new dom.window.Event('change'));
     expect(field('key').value).toBe('1');
+  });
+
+  if (page === 'claude-answer-pi') it('offers keys 1-5 and keeps key 5', () => {
+    connect({ key: 5 });
+    expect([field('key').min, field('key').max]).toEqual(['1', '5']);
+    expect(field('key').value).toBe('5');
+    field('key').dispatchEvent(new dom.window.Event('change'));
+    expect(field('key').value).toBe('5');
   });
 
   it('runs a connect call that arrived before the module', async () => {

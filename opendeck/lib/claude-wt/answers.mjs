@@ -1,7 +1,7 @@
 import { toImageDataUrl } from '../image.mjs';
 import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS, PRESS_TIMEOUT_MS, STALE_AFTER_MS } from './controller.mjs';
 import { BLANK_SVG } from './picture.mjs';
-import { ANSWER_KEYS, normalizeAnswerSettings } from './settings.mjs';
+import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings } from './settings.mjs';
 
 /**
  * @typedef {{ version: string, pictures: Map<number, string> }} Frame what the manager shows on the answer keys
@@ -24,16 +24,19 @@ const drain = async (response) => {
 
 /**
  * The answer is taken whole or not at all: a half of it could leave a letter
- * of one question next to a letter of another.
+ * of one question next to a letter of another. Only a manager older than key 5
+ * leaves it out, and then key 5 is blank, not left with its last picture.
  *
  * @returns {Frame}
  */
 const parseFrame = (body) => {
   const pictures = new Map(Array.isArray(body?.keys) ? body.keys.map((item) => [item?.key, item?.svg]) : []);
-  const complete = ANSWER_KEYS.every((key) => typeof pictures.get(key) === 'string' && pictures.get(key));
+  const readable = (key) => typeof pictures.get(key) === 'string' && pictures.get(key);
+  const complete = ANSWER_KEYS.every((key) => readable(key) || (!REQUIRED_ANSWER_KEYS.includes(key) && !pictures.has(key)));
   if (typeof body?.version !== 'string' || !body.version || !complete) {
     throw new Error('unexpected answer about the answer keys');
   }
+  for (const key of ANSWER_KEYS) if (!pictures.has(key)) pictures.set(key, BLANK_SVG);
   return { version: body.version, pictures };
 };
 

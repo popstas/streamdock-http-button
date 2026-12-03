@@ -19,9 +19,14 @@ const ctx = (slot) => `zz-TEST.Default.Keypad.${slot}.0`;
 const svg = (label) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><text>${label}</text></svg>`;
 const BLANK = '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128"/></svg>';
+/** A manager older than key 5 sends keys 1-4, a newer one all five. */
 const answerFrame = (version, ...labels) => ({
   version,
   keys: [1, 2, 3, 4].map((key) => ({ key, svg: labels[key - 1] ? svg(labels[key - 1]) : BLANK }))
+});
+const answerFrame5 = (version, ...labels) => ({
+  version,
+  keys: [1, 2, 3, 4, 5].map((key) => ({ key, svg: labels[key - 1] ? svg(labels[key - 1]) : BLANK }))
 });
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -128,7 +133,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
   const pushAnswer = (key) => ['keyDown', 'keyUp'].forEach((event) => emitAnswer(event, key));
   const managerUrl = () => `http://127.0.0.1:${server.address().port}`;
   const appear = (slot) => emit('willAppear', slot, { slot, managerUrl: managerUrl() });
-  const appearAnswers = () => [1, 2, 3, 4].forEach((key) => emitAnswer('willAppear', key, { key, managerUrl: managerUrl() }));
+  const appearAnswers = () => [1, 2, 3, 4, 5].forEach((key) => emitAnswer('willAppear', key, { key, managerUrl: managerUrl() }));
   const registered = () => until(() => received.find((message) => message.event === 'registerPlugin'));
 
   it('polls once for all keys, redraws what changed, presses by version and exits with OpenDeck', async () => {
@@ -202,14 +207,18 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     await registered();
     [1, 2].forEach(appear);
     appearAnswers();
-    await until(() => pictures(2).length && answerPictures(4).length);
+    await until(() => pictures(2).length && answerPictures(5).length);
     expect([1, 2].map(pictures)).toEqual([[svg('a')], [svg('b')]]);
     expect([1, 2, 3, 4].map(answerPictures)).toEqual([[svg('1a')], [svg('1b')], [BLANK], [BLANK]]);
+    // Not in the frame of this older manager: blank too.
+    expect(answerPictures(5)).toHaveLength(1);
+    expect(answerPictures(5)[0]).not.toContain('<text');
     expect(manager.answers.gets).toBe(1);
 
     // From the press on, polls of the answers hang: only its answer can bring the question.
     manager.answers.next = { frame: answerFrame('a2', '2a', '2b', '2c'), hang: true };
     pushAnswer(4); // blank
+    pushAnswer(5); // blank, not in the frame
     pushAnswer(2);
     pushAnswer(1); // the first press is not answered yet
     await until(() => answerPictures(3).length === 2);
@@ -217,13 +226,20 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     expect(manager.answers.presses).toEqual([{ key: 2, version: 'a1', status: 200 }]);
 
     // The next press goes with the new version, the slots still work.
-    manager.answers.next = { frame: answerFrame('a3', 'Enter') };
+    manager.answers.next = { frame: answerFrame5('a3', '3a', '3b', '3c', '3d', '3e') };
     pushAnswer(3);
-    await until(() => answerPictures(1).at(-1) === svg('Enter'));
+    await until(() => answerPictures(5).at(-1) === svg('3e'));
     expect(manager.answers.presses.at(-1)).toEqual({ key: 3, version: 'a2', status: 200 });
     emit('keyUp', 1);
     await until(() => manager.presses.length);
     expect(manager.presses).toEqual([{ slot: 1, version: 'v1', status: 200 }]);
+
+    // A manager that knows key 5 takes its press.
+    manager.answers.next = { frame: answerFrame('a4', 'Enter') };
+    pushAnswer(5);
+    await until(() => answerPictures(1).at(-1) === svg('Enter'));
+    expect(manager.answers.presses.at(-1)).toEqual({ key: 5, version: 'a3', status: 200 });
+    expect(answerPictures(5).at(-1)).not.toContain('<text');
     expect(received.some((message) => message.event === 'showAlert')).toBe(false);
   }, 20000);
 

@@ -195,20 +195,27 @@ export function buildAnswerKey(keyPosition, settings) {
   });
 }
 
+/** The top row. */
+export const DEFAULT_ANSWER_POSITIONS = [0, 1, 2, 3, 4];
+
 /**
- * Puts answer keys 1-4 on four empty positions, in this order. A key that is
+ * Puts answer keys 1-5 on five empty positions, in this order. A key that is
  * already there stays as it is, with its own settings; anything else on a
- * position is an error. Everything is checked before anything is built.
+ * position is an error. Everything is checked before anything is built, so a
+ * board with keys 1-4 from before gets only key 5.
  *
  * @template {{ keys: any[] }} T
  * @param {T} profile
  * @param {number[]} [positions]
  * @returns {{ profile: T, added: { position: number, key: number }[] }}
  */
-export function addAnswerKeys(profile, positions = [0, 1, 2, 3]) {
+export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
   const valid = positions.every((p) => Number.isInteger(p) && p >= 0 && p < KEY_COUNT);
   if (!valid || positions.length !== ANSWER_KEYS.length || new Set(positions).size !== positions.length) {
-    throw new Error(`answer keys need ${ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, got: ${positions.join(', ')}`);
+    throw new Error(
+      `answer keys ${ANSWER_KEYS[0]}-${ANSWER_KEYS.at(-1)} need ${ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, ` +
+        `one per key in this order, got ${positions.length}: ${positions.join(', ')}`
+    );
   }
 
   // E.g. profiles/<device>.json, which only names the selected profile.
