@@ -277,7 +277,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     appearAnswers();
     emitTo(MORE_ACTION, MORE_CTX, 'willAppear', 1, { managerUrl: managerUrl() });
     await until(() => pictures(1).length && answerPictures(1).length && picturesOf(MORE_CTX).length);
-    expect(picturesOf(MORE_CTX)[0]).toContain('ещё…');
+    expect(picturesOf(MORE_CTX)[0]).toContain('>...</text>');
     expect(picturesOf(MORE_CTX)[0]).not.toContain('#ffc107');
 
     // An older manager: 404, an alert on the key, the answer keys stay.

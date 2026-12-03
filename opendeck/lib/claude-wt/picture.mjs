@@ -55,16 +55,16 @@ export function keyPicture({ snapshot, stale }, { slot }) {
 
 // The "more" key. Open, it is amber like the stale strip is not: a whole key in
 // colour, so the menu on the top row is seen at a glance.
-const MORE_FONT = `font-family="'Segoe UI', Roboto, sans-serif" font-size="30" font-weight="bold" text-anchor="middle"`;
+const MORE_FONT = `font-family="'Segoe UI', Roboto, sans-serif" font-size="64" font-weight="bold" text-anchor="middle"`;
 const MORE_CLOSED_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">' +
   '<rect width="128" height="128" fill="#000000"/>' +
-  `<text x="64" y="74" ${MORE_FONT} fill="#9a9a9a">ещё…</text></svg>`;
+  `<text x="64" y="70" ${MORE_FONT} fill="#9a9a9a">...</text></svg>`;
 const MORE_OPEN_SVG =
   '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">' +
   '<rect width="128" height="128" fill="#000000"/>' +
   '<rect x="4" y="4" width="120" height="120" rx="12" fill="#ffc107"/>' +
-  `<text x="64" y="74" ${MORE_FONT} fill="#000000">ещё…</text></svg>`;
+  `<text x="64" y="70" ${MORE_FONT} fill="#000000">...</text></svg>`;
 
 /**
  * Picture of the "more" key: highlighted while the menu is on the answer keys.

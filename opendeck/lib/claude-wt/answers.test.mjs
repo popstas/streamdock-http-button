@@ -1163,13 +1163,13 @@ describe('claude-wt answers controller', () => {
       const last = moreImages().at(-1);
       if (!last) return null;
       const svgText = decode(last);
-      expect(svgText).toContain('ещё…');
+      expect(svgText).toContain('>...</text>');
       return svgText.includes('#ffc107') ? 'open' : 'closed';
     };
     const menu = (version, ...labels) => ({ ...frame5(version, ...labels), mode: 'menu' });
     const moreCalls = () => manager.posts().filter((call) => call.url.includes('/answers/more'));
 
-    it('is drawn "ещё…" at once and keeps its manager polled when alone on screen', async () => {
+    it('is drawn "..." at once and keeps its manager polled when alone on screen', async () => {
       await appearMore();
       expect(moreShown()).toBe('closed');
       expect(timers.size).toBe(1);

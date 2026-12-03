@@ -276,7 +276,7 @@ press whatever `/claude-wt/answers` gives them, menu items included. Key setting
 - `keyUp` sends `POST /claude-wt/answers/more` without a body. `200` carries a frame of the answer keys, as
   `GET /claude-wt/answers` does (`{version, keys, mode}`); it is drawn at once, and polls started before it are dropped,
   as after a press.
-- The key says `ещё…`. While the last frame of its manager has `mode: 'menu'`, it is amber: the menu is open. A frame
+- The key says `...` (three dots). While the last frame of its manager has `mode: 'menu'`, it is amber: the menu is open. A frame
   without it, or a manager that has been silent for about 10 s, makes it dark again. The key keeps its manager polled
   even when no answer key is on screen.
 - It shares the lock of the answer keys: while a press of an answer key waits for its answer, a press on "more" is

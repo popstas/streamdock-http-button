@@ -145,7 +145,7 @@ streamdock-http-button/
   отправить Enter. Что
   печатать, решает менеджер, текст в запросе не передаётся. Менеджер молчит — клавиши пустые, метки «устарело» нет.
   Спека — `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`.
-- Клавиша «ещё…» (действие `pro.popstas.claude-wt.more`, инспектор `claude-more-pi.*`, настройка `managerUrl`) живёт в
+- Клавиша «...» (действие `pro.popstas.claude-wt.more`, инспектор `claude-more-pi.*`, настройка `managerUrl`) живёт в
   контроллере ответов (`answers.mjs`): ответ на её нажатие — кадр клавиш ответов. `POST /claude-wt/answers/more` без
   тела, кадр из ответа рисуется сразу (как после нажатия: `seq` растёт, `etag` сбрасывается). Подсветка — `mode: 'menu'`
   в последнем кадре того же менеджера и менеджер не молчит. Замок нажатий общий с клавишами ответов. 404 старого
@@ -160,7 +160,7 @@ streamdock-http-button/
 - `script/opendeck-profile.mjs --migrate-slots` — перевод слотов профиля с `imageButton` на claude-wt; порядок — в README.
   `--add-answers --base <файл> --out <файл>` ставит клавиши ответов 1–5 на пустые позиции (0–4, весь верхний ряд, или
   пять через `--answer-positions`); клавиши 1–4, что уже стоят, остаются, старая доска получает только пятую.
-  `--add-more --more-position N [--replace]` ставит клавишу «ещё…»; занятую позицию заменяет только с `--replace` и
+  `--add-more --more-position N [--replace]` ставит клавишу «...»; занятую позицию заменяет только с `--replace` и
   называет, что заменила. Порядок: остановить OpenDeck → бэкап → правка → запуск (подробно — в README).
 - `script/streamdock-to-opendeck.mjs` + `opendeck/convert/` — конвертер профилей StreamDock → OpenDeck (маппинг действий, список «не перенесено»); порядок применения — в README.
 - Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--plugin httpbutton|claude-wt`, по умолчанию httpbutton; `--reload` перезапускает плагин, `--restart` — OpenDeck).
