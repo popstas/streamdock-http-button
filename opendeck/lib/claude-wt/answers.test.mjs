@@ -11,6 +11,8 @@ const BLANK = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><re
 const svg = (label) => (label ? `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><text>${label}</text></svg>` : BLANK);
 /** One answer of the manager: always four keys, the ones without a label are blank. */
 const frame = (version, ...labels) => ({ version, keys: [1, 2, 3, 4].map((key) => ({ key, svg: svg(labels[key - 1]) })) });
+/** The same from a manager that knows key 5. */
+const frame5 = (version, ...labels) => ({ version, keys: [1, 2, 3, 4, 5].map((key) => ({ key, svg: svg(labels[key - 1]) })) });
 const event = (name, n, settings) => ({ event: name, action: ANSWER_ACTION_UUID, context: ctx(n), payload: { settings } });
 const decode = (message) => Buffer.from(message.payload.image.split(',')[1], 'base64').toString('utf8');
 const deferred = () => {
@@ -1082,6 +1084,64 @@ describe('claude-wt answers controller', () => {
       manager.down = true;
       await tick(4);
       expect(log.mock.calls.filter(([line]) => line.includes('ECONNREFUSED'))).toHaveLength(1);
+    });
+  });
+
+  describe('five keys', () => {
+    it('draws keys 1-4 of a frame with key 5', async () => {
+      manager.frame = frame5('v1', '1a', '1b', '1c', '1d', '1e');
+      await appearAll();
+      expect(shown()).toEqual({ 1: '1a', 2: '1b', 3: '1c', 4: '1d' });
+    });
+
+    const appearFive = () => Promise.all([1, 2, 3, 4, 5].map((n) => appear(n)));
+
+    it('draws key 5 and sends its press', async () => {
+      manager.frame = frame5('v1', '1a', '1b', '1c', '1d', '1e');
+      await appearFive();
+      expect(shown()).toEqual({ 1: '1a', 2: '1b', 3: '1c', 4: '1d', 5: '1e' });
+      await press(5);
+      expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/answers/5/press?v=v1`]);
+    });
+
+    it('leaves key 5 blank and does not send it when an older manager sends keys 1-4', async () => {
+      manager.frame = frame('v1', '1a', '1b', '1c', '1d');
+      await appearFive();
+      expect(shown()).toEqual({ 1: '1a', 2: '1b', 3: '1c', 4: '1d', 5: 'blank' });
+      expect(decode(images().find((message) => message.context === ctx(5)))).toBe(BLANK_SVG);
+      await press(5);
+      expect(manager.posts()).toEqual([]);
+      await press(4);
+      expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/answers/4/press?v=v1`]);
+    });
+
+    it('blanks key 5 when the next frame has no key 5', async () => {
+      manager.frame = frame5('v1', '1a', '1b', '1c', '1d', '1e');
+      await appearFive();
+      manager.frame = frame('v2', '2a', '2b');
+      await tick();
+      expect(shown()).toEqual({ 1: '2a', 2: '2b', 3: 'blank', 4: 'blank', 5: 'blank' });
+    });
+
+    it('draws key 5 from the answer to a press', async () => {
+      await appearFive();
+      manager.press = () => ({ status: 200, body: { ...frame5('v2', '2a', '2b', '2c', '2d', '2e'), queued: true } });
+      await press(1);
+      expect(shown()).toMatchObject({ 1: '2a', 5: '2e' });
+    });
+
+    it.each([
+      ['key 4 missing', () => frame5('v2', 'a', 'b', 'c', 'd', 'e').keys.filter(({ key }) => key !== 4)],
+      ['key 1 missing', () => frame5('v2', 'a', 'b', 'c', 'd', 'e').keys.filter(({ key }) => key !== 1)],
+      ['an empty key 5', () => [...frame('v2', 'a').keys, { key: 5, svg: '' }]],
+      ['key 5 not a string', () => [...frame('v2', 'a').keys, { key: 5, svg: 5 }]]
+    ])('treats a frame with %s as unreadable', async (_name, keys) => {
+      await appearFive();
+      const before = images().length;
+      manager.fetch.mockImplementation(async () => Response.json({ version: 'v2', keys: keys() }));
+      await tick();
+      expect(images()).toHaveLength(before);
+      expect(log).toHaveBeenCalledWith(`${BASE}: answers poll failed: unexpected answer about the answer keys`);
     });
   });
 });

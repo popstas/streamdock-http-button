@@ -1,6 +1,11 @@
 export const DEFAULT_MANAGER_URL = 'http://127.0.0.1:9722';
-/** Numbers of the answer keys; the manager always sends all of them. */
-export const ANSWER_KEYS = [1, 2, 3, 4];
+/** Numbers of the answer keys: the whole top row. */
+export const ANSWER_KEYS = [1, 2, 3, 4, 5];
+/**
+ * The keys every manager sends. One older than the fifth key sends only these,
+ * and key 5 then stays blank.
+ */
+export const REQUIRED_ANSWER_KEYS = [1, 2, 3, 4];
 
 const asObject = (raw) => (raw && typeof raw === 'object' ? /** @type {Record<string, unknown>} */ (raw) : {});
 

@@ -9,9 +9,10 @@
 // whatever their positions are; every other key stays as it was:
 //   node script/opendeck-profile.mjs --migrate-slots --base "Windows Controller.json" --out migrated.json
 //
-// Adds the four "Claude answer" keys of the same plugin on empty positions (0-3 by default):
+// Adds the five "Claude answer" keys of the same plugin on empty positions (0-4 by default, the top
+// row); keys that are there already stay, so a board with keys 1-4 gets only key 5:
 //   node script/opendeck-profile.mjs --add-answers --base "Windows Controller.json" --out answers.json
-//   node script/opendeck-profile.mjs --add-answers --answer-positions 12,13,14,15 --base ... --out ...
+//   node script/opendeck-profile.mjs --add-answers --answer-positions 12,13,14,15,17 --base ... --out ...
 //
 // Keys: index = row * 6 + column. On the HSV293S columns 0-4 hold the 15
 // screens; 5, 11 and 17 are the sixth column.
@@ -59,7 +60,7 @@ if (values['add-answers']) {
   if (values.positions) usage('--positions is for imageButton slots, answer keys take --answer-positions');
 
   // Number('') is 0, so an empty item would silently become position 0.
-  const positions = (values['answer-positions'] ?? '0,1,2,3').split(',').map((item) => (item.trim() ? Number(item) : NaN));
+  const positions = values['answer-positions']?.split(',').map((item) => (item.trim() ? Number(item) : NaN));
   let added;
   try {
     const result = addAnswerKeys(readProfile(values.base), positions);

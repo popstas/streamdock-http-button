@@ -216,12 +216,18 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
 
 #### Answer keys
 
-Four "Claude answer" keys show the options of the current question of the agent in the active window (`1a 1b 1c 1d`),
+Five "Claude answer" keys, the whole top row, show the options of the current question of the agent in the active window (`1a 1b 1c 1d 1e`),
 question by question, then Enter on the key of the last answer. A press makes the manager type the option (`1a `)
 into the terminal.
-Spec: `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`. Key settings: `key` (1-4) and `managerUrl`
+Spec: `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`. Key settings: `key` (1-5) and `managerUrl`
 (same default). It needs a windows11-manager that serves `/claude-wt/answers`, which answers only to requests from its
 own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the keys go blank after about 10 s.
+
+- Keys 1-4 must be in every answer of the manager, key 5 may be missing: a manager older than key 5 sends only 1-4,
+  and key 5 is then blank, so a press on it is dropped. An answer without one of keys 1-4, or with an empty key 5, is
+  unreadable, as before. The other way round, a plugin older than key 5 ignores key 5 in the answer: keys 1-4 work, and
+  its key settings take `key` 1-4 only, so a key 5 in the profile is read as key 1. Deploy the plugin before adding key 5
+  to the profile.
 
 - Their own poll, `GET /claude-wt/answers`, works like the one of the slots and is independent of it: a failure of one
   does not affect the other.
@@ -264,12 +270,14 @@ Deploy the manager and the plugin first, then:
 
    ```bash
    npm run opendeck:profile -- --add-answers --base "Windows Controller.json" --out answers.json
-   # added 4 answer keys: 0 -> key 1, 1 -> key 2, 2 -> key 3, 3 -> key 4
+   # added 5 answer keys: 0 -> key 1, 1 -> key 2, 2 -> key 3, 3 -> key 4, 4 -> key 5
    ```
 
-   Other places: `--answer-positions 12,13,14,15` (four different positions 0-17, for keys 1-4 in this order). An
-   occupied position is an error with its number, and nothing is written; `--positions` is not accepted here. Every other key stays as it was. A second
-   run writes the same profile. `--base` is never changed, and `--out` must be another file. Not together
+   Other places: `--answer-positions 12,13,14,15,17` (five different positions 0-17, for keys 1-5 in this order; four
+   positions, as before key 5, are an error that says so). An occupied position is an error with its number, and nothing
+   is written; `--positions` is not accepted here. Every other key stays as it was. A position that already holds the
+   answer key with the same number keeps it with its settings, so a board with keys 1-4 on 0-3 gets only key 5
+   (`added 1 answer keys: 4 -> key 5`). A second run writes the same profile. `--base` is never changed, and `--out` must be another file. Not together
    with `--migrate-slots`.
 4. Start OpenDeck and check the board and the plugin log.
 

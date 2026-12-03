@@ -30,12 +30,13 @@ describe('claude-wt answer key settings', () => {
     expect(normalizeAnswerSettings(undefined)).toEqual({ key: 1, managerUrl: DEFAULT_MANAGER_URL });
   });
 
-  it('takes keys 1-4 from a number or from form text, and the address like a slot does', () => {
+  it('takes keys 1-5 from a number or from form text, and the address like a slot does', () => {
     expect(normalizeAnswerSettings({ key: 4, managerUrl: ' http://host.test:1// ' })).toEqual({ key: 4, managerUrl: 'http://host.test:1' });
     expect(normalizeAnswerSettings({ key: ' 2 ' }).key).toBe(2);
+    expect(normalizeAnswerSettings({ key: 5 }).key).toBe(5);
   });
 
-  it.each([[0], [5], [-1], [1.5], ['x'], [''], [null]])('falls back to key 1 for %j', (key) => {
+  it.each([[0], [6], [-1], [1.5], ['x'], [''], [null]])('falls back to key 1 for %j', (key) => {
     expect(normalizeAnswerSettings({ key }).key).toBe(1);
   });
 });

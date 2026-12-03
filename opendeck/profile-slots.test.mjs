@@ -102,7 +102,7 @@ describe('opendeck-profile.mjs --migrate-slots', () => {
   });
 });
 
-/** Slots already moved to 6-10, 0-3 are empty: the layout answer keys are made for. */
+/** Slots already moved to 6-10, 0-4 are empty: the layout answer keys are made for. */
 const slotProfile = () => {
   const profile = buildProfile({ 5: { imageUrl: 'https://host.test/usage.png' }, 11: { imageUrl: 'https://host.test/other.png' } });
   profile.keys[16] = { action: { uuid: 'com.amansprojects.starterpack.switchprofile' }, settings: { profile: 'Browser' } };
@@ -110,13 +110,13 @@ const slotProfile = () => {
 };
 
 describe('addAnswerKeys', () => {
-  it('puts keys 1-4 on positions 0-3 and keeps everything else as it was', () => {
+  it('puts keys 1-5 on positions 0-4 and keeps everything else as it was', () => {
     const before = slotProfile();
     const copy = structuredClone(before);
     const { profile, added } = addAnswerKeys(before);
 
     expect(before).toEqual(copy);
-    expect(added).toEqual([0, 1, 2, 3].map((position) => ({ position, key: position + 1 })));
+    expect(added).toEqual([0, 1, 2, 3, 4].map((position) => ({ position, key: position + 1 })));
     added.forEach(({ position, key }) => {
       const instance = profile.keys[position];
       expect(instance.action.uuid).toBe('pro.popstas.claude-wt.answer');
@@ -125,13 +125,13 @@ describe('addAnswerKeys', () => {
       expect(instance.context).toBe(`Keypad.${position}.0`);
       expect(instance.settings).toEqual({ key, managerUrl: 'http://127.0.0.1:9722' });
     });
-    expect(profile.keys.slice(4)).toEqual(before.keys.slice(4));
+    expect(profile.keys.slice(5)).toEqual(before.keys.slice(5));
     expect({ ...profile, keys: null }).toEqual({ ...before, keys: null });
   });
 
   it('takes other positions, in the order of the keys', () => {
-    const { profile, added } = addAnswerKeys(slotProfile(), [17, 12, 13, 14]);
-    expect(added.map(({ position, key }) => [position, key])).toEqual([[17, 1], [12, 2], [13, 3], [14, 4]]);
+    const { profile, added } = addAnswerKeys(slotProfile(), [17, 12, 13, 14, 15]);
+    expect(added.map(({ position, key }) => [position, key])).toEqual([[17, 1], [12, 2], [13, 3], [14, 4], [15, 5]]);
     expect(profile.keys[17].settings.key).toBe(1);
     expect(profile.keys[0]).toBeNull();
   });
@@ -139,19 +139,19 @@ describe('addAnswerKeys', () => {
   it('fills up a profile with fewer keys than the board has', () => {
     const { profile } = addAnswerKeys({ keys: [] });
     expect(profile.keys).toHaveLength(18);
-    expect(profile.keys[4]).toBeNull();
+    expect(profile.keys[5]).toBeNull();
   });
 
   it('refuses an occupied position by its number and changes nothing', () => {
     const before = slotProfile();
     const copy = structuredClone(before);
-    expect(() => addAnswerKeys(before, [0, 1, 2, 16])).toThrow(/\b16\b/);
+    expect(() => addAnswerKeys(before, [0, 1, 2, 3, 16])).toThrow(/\b16\b/);
     expect(before).toEqual(copy);
   });
 
   // First in the list: foreign settings would pass for those of key 1.
   it('refuses a key of another plugin on the place of key 1', () => {
-    expect(() => addAnswerKeys(slotProfile(), [16, 1, 2, 3])).toThrow(/\b16\b/);
+    expect(() => addAnswerKeys(slotProfile(), [16, 1, 2, 3, 4])).toThrow(/\b16\b/);
   });
 
   it.each([[{ selected_profile: 'Windows Controller' }], [{ keys: {} }], [null]])('refuses %j, which is not a profile', (profile) => {
@@ -160,7 +160,26 @@ describe('addAnswerKeys', () => {
 
   it('refuses a position held by an answer key with another number', () => {
     const { profile } = addAnswerKeys(slotProfile());
-    expect(() => addAnswerKeys(profile, [1, 0, 2, 3])).toThrow(/\b1\b/);
+    expect(() => addAnswerKeys(profile, [1, 0, 2, 3, 4])).toThrow(/\b1\b/);
+  });
+
+  // The board as it was with four answer keys.
+  it('adds only key 5 next to keys 1-4 that are there already', () => {
+    const { profile: four } = addAnswerKeys(slotProfile());
+    four.keys[4] = null;
+    four.keys[2].settings.managerUrl = 'http://localhost:9722';
+    const copy = structuredClone(four);
+    const { profile, added } = addAnswerKeys(four);
+    expect(four).toEqual(copy);
+    expect(added).toEqual([{ position: 4, key: 5 }]);
+    expect(profile.keys[4].settings).toEqual({ key: 5, managerUrl: 'http://127.0.0.1:9722' });
+    expect(profile.keys.filter((_, i) => i !== 4)).toEqual(copy.keys.filter((_, i) => i !== 4));
+  });
+
+  it('says how many positions it needs when it gets the four of the old layout', () => {
+    expect(() => addAnswerKeys(slotProfile(), [0, 1, 2, 3])).toThrow(
+      'answer keys 1-5 need 5 different positions 0..17, one per key in this order, got 4: 0, 1, 2, 3'
+    );
   });
 
   it('changes nothing when the keys are already there, with their own settings too', () => {
@@ -171,13 +190,13 @@ describe('addAnswerKeys', () => {
   });
 
   it.each([
-    ['three positions', [0, 1, 2]],
-    ['five positions', [0, 1, 2, 3, 4]],
-    ['a repeated one', [0, 1, 2, 2]],
-    ['one below 0', [-1, 1, 2, 3]],
-    ['one above 17', [0, 1, 2, 18]],
-    ['a fraction', [0, 1, 2, 3.5]],
-    ['not a number', [0, 1, 2, NaN]]
+    ['four positions', [0, 1, 2, 3]],
+    ['six positions', [0, 1, 2, 3, 4, 5]],
+    ['a repeated one', [0, 1, 2, 3, 3]],
+    ['one below 0', [-1, 1, 2, 3, 4]],
+    ['one above 17', [0, 1, 2, 3, 18]],
+    ['a fraction', [0, 1, 2, 3, 4.5]],
+    ['not a number', [0, 1, 2, 3, NaN]]
   ])('refuses %s', (_name, positions) => {
     expect(() => addAnswerKeys(slotProfile(), positions)).toThrow(/position/);
   });
@@ -201,14 +220,25 @@ describe('opendeck-profile.mjs --add-answers', () => {
 
   it('writes the keys to --out and lists them', () => {
     const { status, stderr } = run('--add-answers', '--base', base, '--out', out);
-    expect(stderr).toContain('0 -> key 1, 1 -> key 2, 2 -> key 3, 3 -> key 4');
+    expect(stderr).toContain('0 -> key 1, 1 -> key 2, 2 -> key 3, 3 -> key 4, 4 -> key 5');
     expect(status).toBe(0);
     expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(addAnswerKeys(slotProfile()).profile);
   });
 
   it('takes --answer-positions', () => {
-    expect(run('--add-answers', '--base', base, '--out', out, '--answer-positions', '12, 13,14,15').status).toBe(0);
-    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(addAnswerKeys(slotProfile(), [12, 13, 14, 15]).profile);
+    expect(run('--add-answers', '--base', base, '--out', out, '--answer-positions', '12, 13,14,15,17').status).toBe(0);
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(addAnswerKeys(slotProfile(), [12, 13, 14, 15, 17]).profile);
+  });
+
+  it('adds key 5 to a profile with keys 1-4 on 0-3', () => {
+    const four = addAnswerKeys(slotProfile()).profile;
+    four.keys[4] = null;
+    baseText = JSON.stringify(four);
+    writeFileSync(base, baseText);
+    const { status, stderr } = run('--add-answers', '--base', base, '--out', out);
+    expect(stderr).toContain('added 1 answer keys: 4 -> key 5');
+    expect(status).toBe(0);
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(addAnswerKeys(slotProfile()).profile);
   });
 
   it('succeeds with the same profile when the keys are already there', () => {
@@ -222,8 +252,9 @@ describe('opendeck-profile.mjs --add-answers', () => {
   });
 
   it.each([
-    ['an occupied position', ['--answer-positions', '0,1,2,16'], '16'],
-    ['a missing number, which is not position 0', ['--answer-positions', '1,2,3,'], 'position'],
+    ['an occupied position', ['--answer-positions', '0,1,2,3,16'], '16'],
+    ['a missing number, which is not position 0', ['--answer-positions', '1,2,3,4,'], 'position'],
+    ['the four positions of the old layout', ['--answer-positions', '0,1,2,3'], 'need 5 different positions 0..17, one per key in this order, got 4'],
     ['--migrate-slots next to it', ['--migrate-slots'], '--migrate-slots'],
     ['--positions, which belongs to another mode', ['--positions', '12,13,14,15'], '--answer-positions'],
     ['a folder for --out that does not exist', ['--out', join(tmpdir(), 'no-such-folder-opendeck', 'out.json')], 'ENOENT']
@@ -236,7 +267,7 @@ describe('opendeck-profile.mjs --add-answers', () => {
   });
 
   it.each([[[]], [['--migrate-slots']]])('is needed for --answer-positions (with %j)', (args) => {
-    const { status, stderr } = run('--base', base, '--out', out, '--answer-positions', '0,1,2,3', ...args);
+    const { status, stderr } = run('--base', base, '--out', out, '--answer-positions', '0,1,2,3,4', ...args);
     expect(status).toBe(2);
     expect(stderr).toContain('--add-answers');
     expect(existsSync(out)).toBe(false);
