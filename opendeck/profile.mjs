@@ -5,9 +5,14 @@
 // carries a full copy of its action, with paths relative to the OpenDeck
 // config dir and slash-separated. Hand-writing that is error-prone, so this
 // module produces it and the tests pin the shape.
-import { ANSWER_ACTION, buildClaudeWtManifest, SLOT_ACTION } from './claude-wt-manifest.mjs';
+import { ANSWER_ACTION, buildClaudeWtManifest, MORE_ACTION, SLOT_ACTION } from './claude-wt-manifest.mjs';
 import { PLUGIN_DIR as CLAUDE_WT_DIR } from './lib/claude-wt/ids.mjs';
-import { ANSWER_KEYS, normalizeAnswerSettings, normalizeSettings as normalizeSlotSettings } from './lib/claude-wt/settings.mjs';
+import {
+  ANSWER_KEYS,
+  normalizeAnswerSettings,
+  normalizeMoreSettings,
+  normalizeSettings as normalizeSlotSettings
+} from './lib/claude-wt/settings.mjs';
 import { PLUGIN_DIR } from './lib/ids.mjs';
 import { DEFAULT_UPDATE_INTERVAL, normalizeSettings } from './lib/settings.mjs';
 import { buildManifest, IMAGE_BUTTON_ACTION } from './manifest.mjs';
@@ -236,6 +241,54 @@ export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
   while (keys.length < KEY_COUNT) keys.push(null);
   for (const { position: keyPosition, key } of added) keys[keyPosition] = buildAnswerKey(keyPosition, { key });
   return { profile: { ...profile, keys }, added };
+}
+
+/**
+ * "Claude more" key of the claude-wt plugin.
+ *
+ * @param {number} keyPosition 0..17, see {@link position}
+ * @param {{ managerUrl?: string }} [settings]
+ */
+export function buildMoreKey(keyPosition, settings = {}) {
+  return buildActionInstance({
+    position: keyPosition,
+    pluginDir: CLAUDE_WT_DIR,
+    pluginManifest: buildClaudeWtManifest(),
+    actionUuid: MORE_ACTION.UUID,
+    settings: normalizeMoreSettings(settings)
+  });
+}
+
+/** What a key is, for messages: its action and settings. */
+const describeKey = (key) => `${key.action?.uuid ?? 'unknown action'} ${JSON.stringify(key.settings ?? {})}`;
+
+/**
+ * Puts the "more" key on one position. A "more" key that is there already
+ * stays as it is. Another key is replaced only with `replace`, and is returned
+ * so the caller can say what went away.
+ *
+ * @template {{ keys: any[] }} T
+ * @param {T} profile
+ * @param {number} keyPosition
+ * @param {{ replace?: boolean }} [options]
+ * @returns {{ profile: T, added: boolean, replaced: string | null }}
+ */
+export function putMoreKey(profile, keyPosition, { replace = false } = {}) {
+  if (!Number.isInteger(keyPosition) || keyPosition < 0 || keyPosition >= KEY_COUNT) {
+    throw new Error(`the "more" key needs a position 0..${KEY_COUNT - 1}, got: ${keyPosition}`);
+  }
+  if (!Array.isArray(profile?.keys)) throw new Error('not an OpenDeck profile: it has no list of keys');
+
+  const current = profile.keys[keyPosition];
+  if (current?.action?.uuid === MORE_ACTION.UUID) return { profile, added: false, replaced: null };
+  if (current && !replace) {
+    throw new Error(`position ${keyPosition} is occupied by ${describeKey(current)}, pass --replace to put the "more" key there`);
+  }
+
+  const keys = [...profile.keys];
+  while (keys.length < KEY_COUNT) keys.push(null);
+  keys[keyPosition] = buildMoreKey(keyPosition);
+  return { profile: { ...profile, keys }, added: true, replaced: current ? describeKey(current) : null };
 }
 
 /**

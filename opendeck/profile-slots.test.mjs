@@ -4,7 +4,7 @@ import { existsSync, linkSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { addAnswerKeys, buildProfile, migrateSlotKeys, slotKeySettings, slotSettings } from './profile.mjs';
+import { addAnswerKeys, buildMoreKey, buildProfile, migrateSlotKeys, putMoreKey, slotKeySettings, slotSettings } from './profile.mjs';
 
 const script = join(import.meta.dirname, '../script/opendeck-profile.mjs');
 
@@ -293,5 +293,114 @@ describe('opendeck-profile.mjs --add-answers', () => {
     expect(run('--add-answers', '--base', base, '--out', base).status).toBe(2);
     symlinkSync(base, out);
     expect(run('--add-answers', '--base', base, '--out', out).status).toBe(2);
+  });
+});
+
+/** The bottom row of "Windows Controller": a bare Enter of another plugin on 13. */
+const enterProfile = () => {
+  const profile = addAnswerKeys(slotProfile()).profile;
+  profile.keys[13] = { action: { uuid: 'com.amansprojects.starterpack.inputsimulation' }, settings: { down: '[k(Return)]' } };
+  return profile;
+};
+
+describe('putMoreKey', () => {
+  it('puts the "more" key on an empty position and keeps everything else', () => {
+    const before = slotProfile();
+    const { profile, added, replaced } = putMoreKey(before, 13);
+    expect([added, replaced]).toEqual([true, null]);
+    expect(profile.keys[13]).toEqual(buildMoreKey(13));
+    expect(profile.keys[13].action.uuid).toBe('pro.popstas.claude-wt.more');
+    expect(profile.keys[13].action.property_inspector).toBe('plugins/pro.popstas.claude-wt.sdPlugin/claude-more-pi.html');
+    expect(profile.keys[13].settings).toEqual({ managerUrl: 'http://127.0.0.1:9722' });
+    expect(profile.keys.filter((_, i) => i !== 13)).toEqual(before.keys.filter((_, i) => i !== 13));
+    expect([profile.sliders, profile.future]).toEqual([['s'], 1]);
+    expect(before.keys[13]).toBeNull();
+  });
+
+  it('refuses an occupied position without replace, naming what is there', () => {
+    expect(() => putMoreKey(enterProfile(), 13)).toThrow(
+      'position 13 is occupied by com.amansprojects.starterpack.inputsimulation {"down":"[k(Return)]"}, pass --replace'
+    );
+  });
+
+  it('replaces the key with replace and says which one', () => {
+    const { profile, replaced } = putMoreKey(enterProfile(), 13, { replace: true });
+    expect(replaced).toBe('com.amansprojects.starterpack.inputsimulation {"down":"[k(Return)]"}');
+    expect(profile.keys[13]).toEqual(buildMoreKey(13));
+    expect(profile.keys[0].action.uuid).toBe('pro.popstas.claude-wt.answer');
+  });
+
+  it('changes nothing when the "more" key is there already, with its own settings too', () => {
+    const done = putMoreKey(enterProfile(), 13, { replace: true }).profile;
+    done.keys[13].settings = { managerUrl: 'http://other:1' };
+    const again = putMoreKey(done, 13, { replace: true });
+    expect([again.added, again.replaced, again.profile]).toEqual([false, null, done]);
+  });
+
+  it.each([-1, 18, 1.5, NaN])('refuses position %s', (at) => {
+    expect(() => putMoreKey(slotProfile(), at)).toThrow('position 0..17');
+  });
+
+  it('refuses a file that is not a profile', () => {
+    expect(() => putMoreKey({ selected_profile: 'x' }, 13)).toThrow('not an OpenDeck profile');
+  });
+});
+
+describe('opendeck-profile.mjs --add-more', () => {
+  let dir, base, out, baseText;
+  const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'opendeck-more-'));
+    base = join(dir, 'base.json');
+    out = join(dir, 'out.json');
+    baseText = '\uFEFF' + JSON.stringify(enterProfile());
+    writeFileSync(base, baseText);
+  });
+  afterEach(() => {
+    expect(readFileSync(base, 'utf8')).toBe(baseText);
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('replaces the key with --replace and says what went away', () => {
+    const { status, stderr } = run('--add-more', '--more-position', '13', '--replace', '--base', base, '--out', out);
+    expect(stderr).toContain('put the "more" key on 13, replaced: com.amansprojects.starterpack.inputsimulation {"down":"[k(Return)]"}');
+    expect(status).toBe(0);
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(putMoreKey(enterProfile(), 13, { replace: true }).profile);
+  });
+
+  it('succeeds with the same profile on a second run', () => {
+    const done = putMoreKey(enterProfile(), 13, { replace: true }).profile;
+    baseText = JSON.stringify(done);
+    writeFileSync(base, baseText);
+    const { status, stderr } = run('--add-more', '--more-position', '13', '--replace', '--base', base, '--out', out);
+    expect(status).toBe(0);
+    expect(stderr).toContain('already');
+    expect(JSON.parse(readFileSync(out, 'utf8'))).toEqual(done);
+  });
+
+  it.each([
+    ['an occupied position without --replace', ['--more-position', '13'], '--replace', 1],
+    ['no --more-position', [], '--more-position', 2],
+    ['a position off the board', ['--more-position', '18'], '0..17', 1],
+    ['--add-answers next to it', ['--more-position', '13', '--add-answers'], 'separate step', 2],
+    ['--positions, which belongs to another mode', ['--more-position', '13', '--positions', '13'], '--more-position', 2]
+  ])('fails and writes nothing on %s', (_name, args, message, code) => {
+    const { status, stderr } = run('--add-more', '--base', base, '--out', out, ...args);
+    expect(status).toBe(code);
+    expect(stderr).toContain(message);
+    expect(stderr).not.toContain('    at ');
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('is needed for --more-position and --replace', () => {
+    expect(run('--base', base, '--out', out, '--more-position', '13').status).toBe(2);
+    expect(run('--base', base, '--out', out, '--replace').status).toBe(2);
+    expect(existsSync(out)).toBe(false);
+  });
+
+  it('needs --base and refuses to write over it', () => {
+    expect(run('--add-more', '--more-position', '13', '--out', out).status).toBe(2);
+    expect(run('--add-more', '--more-position', '13', '--replace', '--base', base, '--out', base).status).toBe(2);
   });
 });
