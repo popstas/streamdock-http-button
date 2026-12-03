@@ -159,7 +159,7 @@ The plugin detects these parameters and automatically establishes a WebSocket co
 | Plugin | Action | For |
 |---|---|---|
 | `pro.popstas.httpbutton` | Image Button (`imageButton`) | any picture URL + any POST URL, each key polls on its own |
-| `pro.popstas.claude-wt` | Claude session slot (`slot`), Claude answer (`answer`) | claude-wt session slots and answers to agents' questions, both served by windows11-manager, see [below](#claude-wt-plugin) |
+| `pro.popstas.claude-wt` | Claude session slot (`slot`), Claude answer (`answer`), Claude more (`more`) | claude-wt session slots and answers to agents' questions, both served by windows11-manager, see [below](#claude-wt-plugin) |
 
 The same `imageButton` also exists as a plugin for [OpenDeck](https://github.com/nekename/OpenDeck) (Elgato-SDK
 host that drives Mirabox/Ajazz boards). It lives in `opendeck/` and is a separate, small plugin: only the
@@ -211,6 +211,12 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
 - No successful answer for about 10 s: the last picture is dimmed and gets an amber "устарело" strip. The first
   successful answer (`304` too) removes it. An HTTP error or an unreadable answer counts as no answer.
 - A slot above `count` is a blank key, its press does nothing.
+- Long press (held 500 ms): opens the ["more" menu](#the-more-key) for the session of this slot instead of raising its
+  window. It fires while the key is held; the release after it does nothing. The slot and the version of the slots are
+  taken on `keyDown`; if the slots changed while the key was held, nothing is sent (a line in the log). It sends
+  `POST /claude-wt/answers/more?slot=N&v=<version>` to the `managerUrl` of the slot key, and the answer is drawn on the
+  answer keys of the same `managerUrl`. `409` (the slots are outdated): they are re-read at once, without an alert. `404`
+  (an older manager) and other failures: OpenDeck's alert on the slot key. A short press raises the window as before.
 - Log: `%LOCALAPPDATA%\opendeck\logs\plugins\pro.popstas.claude-wt.sdPlugin.log`. Every new version is a line with
   the time and the redrawn slots (`version ..., setImage for slots: 2`), which is what the latency is measured by.
 
@@ -259,6 +265,49 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
   `press of key 2 rolled back in 150 ms: refused (<reason>)` (or `unclear (<reason>)`, `dropped`, `no result (<error>)`).
   Both times are from `keyUp`. Any other answer with keys, from an older manager too, is one line:
   `press of key 2 answered 409, setImage for keys: 1, 2, 3 in 12 ms`.
+
+#### The "more" key
+
+"Claude more" (`pro.popstas.claude-wt.more`) is one key, on the bottom row. A press turns the five answer keys into a
+menu for the session of the active window, `terminal zed explorer codex pr`; one more press on it, a menu item or about
+10 s without a press bring the main screen back. The menu is built and run by the manager: the answer keys draw and
+press whatever `/claude-wt/answers` gives them, menu items included. Key setting: `managerUrl` (same default).
+
+- `keyUp` sends `POST /claude-wt/answers/more` without a body. `200` carries a frame of the answer keys, as
+  `GET /claude-wt/answers` does (`{version, keys, mode}`); it is drawn at once, and polls started before it are dropped,
+  as after a press.
+- The key says `ещё…`. While the last frame of its manager has `mode: 'menu'`, it is amber: the menu is open. A frame
+  without it, or a manager that has been silent for about 10 s, makes it dark again. The key keeps its manager polled
+  even when no answer key is on screen.
+- It shares the lock of the answer keys: while a press of an answer key waits for its answer, a press on "more" is
+  dropped, and the other way round, with a line in the log. An answer key pressed during the switch could land on a
+  menu item.
+- An older manager answers `404`: OpenDeck's alert on the key and one line in the log
+  (`more answered 404 (the manager has no "more" menu) in 3 ms`); nothing else changes. Other failures alert too.
+  An older plugin has no such key, so a newer manager never opens the menu for it.
+- Log: `more shown in 12 ms, menu open, setImage for keys: 1, 2, 3, 4, 5, more`; a long press on a slot logs
+  `more for slot 3 ...`.
+
+#### Putting the "more" key into a profile
+
+Deploy the plugin first, with a restart of OpenDeck: its manifest gains an action. Then, as for the answer keys:
+
+1. Wait 31 s after the last edit in OpenDeck and quit it from the tray icon. **It must stay stopped until step 4.**
+2. Back up the live profile next to it, under a name that does not end in `.json`.
+3. Convert a copy of the **live** file and put the result in its place:
+
+   ```bash
+   npm run opendeck:profile -- --add-more --more-position 13 --replace --base "Windows Controller.json" --out more.json
+   # put the "more" key on 13, replaced: com.amansprojects.starterpack.inputsimulation {...,"down":"[k(Return)]",...}
+   ```
+
+   `--more-position` is required (0-17). A key on that position is replaced only with `--replace`, and the script names
+   it; without `--replace` it is an error, and nothing is written. A "more" key that is there already stays, so a second
+   run writes the same profile. Every other key stays as it was. `--base` is never changed, and `--out` must be another
+   file. Not together with `--add-answers` or `--migrate-slots`.
+4. Start OpenDeck and check the board and the plugin log.
+
+Rollback: quit OpenDeck, put the backup back, start it.
 
 #### Adding the answer keys to a profile
 
