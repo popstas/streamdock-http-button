@@ -16,7 +16,7 @@
 //
 // Puts the "Claude more" key of the same plugin on one position; a key that is there is
 // replaced only with --replace, and the script says which one:
-//   node script/opendeck-profile.mjs --add-more --more-position 13 --replace --base "Windows Controller.json" --out more.json
+//   node script/opendeck-profile.mjs --add-more --more-position 14 --replace --base "Windows Controller.json" --out more.json
 //
 // Keys: index = row * 6 + column. On the HSV293S columns 0-4 hold the 15
 // screens; 5, 11 and 17 are the sixth column.

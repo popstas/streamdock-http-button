@@ -297,9 +297,12 @@ Deploy the plugin first, with a restart of OpenDeck: its manifest gains an actio
 3. Convert a copy of the **live** file and put the result in its place:
 
    ```bash
-   npm run opendeck:profile -- --add-more --more-position 13 --replace --base "Windows Controller.json" --out more.json
-   # put the "more" key on 13, replaced: com.amansprojects.starterpack.inputsimulation {...,"down":"[k(Return)]",...}
+   npm run opendeck:profile -- --add-more --more-position 14 --replace --base "Windows Controller.json" --out more.json
+   # put the "more" key on 14, replaced: com.amansprojects.starterpack.inputsimulation {...,"down":"[k(ctrl,p),k(Return),k(ctrl,r)]",...}
    ```
+
+   On "Windows Controller" position 14 is the "да, Enter" key: it sends Ctrl+Enter, which AutoHotkey on the laptop
+   catches in terminals and turns into `да` + Enter. The bare Enter on 13 stays.
 
    `--more-position` is required (0-17). A key on that position is replaced only with `--replace`, and the script names
    it; without `--replace` it is an error, and nothing is written. A "more" key that is there already stays, so a second
