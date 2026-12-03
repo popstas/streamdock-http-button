@@ -6,7 +6,7 @@
 import { parseArgs } from './lib/args.mjs';
 import { createAnswersController } from './lib/claude-wt/answers.mjs';
 import { createSlotController } from './lib/claude-wt/controller.mjs';
-import { ACTION_UUID, ANSWER_ACTION_UUID } from './lib/claude-wt/ids.mjs';
+import { ACTION_UUID, ANSWER_ACTION_UUID, MORE_ACTION_UUID } from './lib/claude-wt/ids.mjs';
 
 const log = (...args) => console.log(new Date().toISOString(), ...args);
 
@@ -22,11 +22,11 @@ const send = (message) => {
   if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message));
 };
 
-// Each one takes the messages of its own action and has its own polls.
-const controllers = [
-  createSlotController({ actionUuid: ACTION_UUID, send, log }),
-  createAnswersController({ actionUuid: ANSWER_ACTION_UUID, send, log })
-];
+// Each one takes the messages of its own actions and has its own polls. The
+// "more" keys belong to the answers: the answer to their press is a frame of the
+// answer keys. A long press on a slot opens the same menu through it.
+const answers = createAnswersController({ actionUuid: ANSWER_ACTION_UUID, moreActionUuid: MORE_ACTION_UUID, send, log });
+const controllers = [createSlotController({ actionUuid: ACTION_UUID, send, log, openMore: answers.openMore }), answers];
 
 socket.addEventListener('open', () => {
   socket.send(JSON.stringify({ event: registerEvent, uuid: pluginUUID }));

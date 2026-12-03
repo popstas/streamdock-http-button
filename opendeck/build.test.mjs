@@ -23,7 +23,7 @@ describe('build-opendeck.mjs', () => {
   // Literal ids on purpose: profiles on the machine refer to them.
   it.each([
     ['pro.popstas.httpbutton', ['imageButton']],
-    ['pro.popstas.claude-wt', ['slot', 'answer']]
+    ['pro.popstas.claude-wt', ['slot', 'answer', 'more']]
   ])('%s declares only its own actions and ships every file the manifest names', (uuid, actions) => {
     const dir = join(out, `${uuid}.sdPlugin`);
     const manifest = JSON.parse(readFileSync(join(dir, 'manifest.json'), 'utf8'));
@@ -37,9 +37,9 @@ describe('build-opendeck.mjs', () => {
     }
   });
 
-  it('ships what both claude-wt inspectors and the answer keys load', () => {
+  it('ships what the claude-wt inspectors and the answer keys load', () => {
     const dir = join(out, 'pro.popstas.claude-wt.sdPlugin');
-    for (const file of ['claude-wt-pi.mjs', 'claude-answer-pi.mjs', 'lib/claude-wt/answers.mjs']) {
+    for (const file of ['claude-wt-pi.mjs', 'claude-answer-pi.mjs', 'claude-more-pi.mjs', 'lib/claude-wt/answers.mjs']) {
       expect(existsSync(join(dir, file)), file).toBe(true);
     }
   });

@@ -110,3 +110,46 @@ describe.each([
     expect(field(number).value).toBe('2');
   });
 });
+
+// The "more" key has only the manager address.
+describe('inspector claude-more-pi', () => {
+  let dom;
+
+  beforeEach(async () => {
+    vi.useFakeTimers();
+    vi.resetModules();
+    const html = readFileSync(join(import.meta.dirname, 'claude-more-pi.html'), 'utf8');
+    expect(html).toContain('<script type="module" src="claude-more-pi.mjs"></script>');
+    dom = new JSDOM(html.replace(/<script[\s\S]*?<\/script>/g, ''));
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.window.document);
+    vi.stubGlobal('WebSocket', FakeSocket);
+    await import('./claude-more-pi.mjs');
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  const field = (id) => dom.window.document.getElementById(id);
+  const connect = (settings) =>
+    dom.window.__piConnect(57116, CONTEXT, 'registerPropertyInspector', '{}', JSON.stringify({ action: 'a', payload: { settings } }));
+
+  it('shows the manager address, the default for a fresh key', () => {
+    connect({});
+    expect(field('managerUrl').value).toBe('http://127.0.0.1:9722');
+    expect(field('key')).toBeNull();
+  });
+
+  it('saves the address once typing pauses, keeping foreign keys', () => {
+    connect({ other: 1 });
+    FakeSocket.last.open();
+    field('managerUrl').value = 'http://nb:1/';
+    field('managerUrl').dispatchEvent(new dom.window.Event('input'));
+    vi.advanceTimersByTime(400);
+    expect(FakeSocket.last.sent.slice(1)).toEqual([
+      { event: 'setSettings', context: CONTEXT, payload: { other: 1, managerUrl: 'http://nb:1' } }
+    ]);
+  });
+});

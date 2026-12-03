@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAnswersController } from './answers.mjs';
 import { POLL_INTERVAL_MS } from './controller.mjs';
-import { ACTION_UUID, ANSWER_ACTION_UUID } from './ids.mjs';
+import { ACTION_UUID, ANSWER_ACTION_UUID, MORE_ACTION_UUID } from './ids.mjs';
 import { BLANK_SVG } from './picture.mjs';
 
 const BASE = 'http://127.0.0.1:9722';
@@ -38,11 +38,17 @@ function fakeManager() {
     down: false,
     /** Answer to a press: status and body. */
     press: () => ({ status: 200, body: manager.frame }),
+    /** Answer to POST /claude-wt/answers/more: status and body. */
+    more: () => ({ status: 200, body: manager.frame }),
     /** What became of a press: status and body, or a whole Response. */
     result: async () => ({ status: 200, body: { result: 'sent' } }),
     calls: [],
     fetch: vi.fn(async (url, init = {}) => {
       if (manager.down) throw new Error('connect ECONNREFUSED');
+      if (init.method === 'POST' && url.includes('/answers/more')) {
+        const { status, body } = manager.more(url);
+        return Response.json(body, { status });
+      }
       if (init.method === 'POST') {
         const { status, body } = manager.press();
         return Response.json(body, { status });
@@ -74,6 +80,7 @@ describe('claude-wt answers controller', () => {
     let nextTimer = 1;
     controller = createAnswersController({
       actionUuid: ANSWER_ACTION_UUID,
+      moreActionUuid: MORE_ACTION_UUID,
       send: (message) => sent.push(message),
       fetch: (url, init = {}) => {
         manager.calls.push({ method: init.method ?? 'GET', url, ifNoneMatch: init.headers?.['If-None-Match'], body: init.body });
@@ -1142,6 +1149,186 @@ describe('claude-wt answers controller', () => {
       await tick();
       expect(images()).toHaveLength(before);
       expect(log).toHaveBeenCalledWith(`${BASE}: answers poll failed: unexpected answer about the answer keys`);
+    });
+  });
+
+  describe('"more" key', () => {
+    const MORE = 9;
+    const moreEvent = (name, settings) => ({ event: name, action: MORE_ACTION_UUID, context: ctx(MORE), payload: { settings } });
+    const appearMore = (settings = {}) => controller.handle(moreEvent('willAppear', settings));
+    const pressMore = () => controller.handle(moreEvent('keyUp'));
+    const moreImages = () => images().filter((message) => message.context === ctx(MORE));
+    /** null when the "more" key was never drawn. */
+    const moreShown = () => {
+      const last = moreImages().at(-1);
+      if (!last) return null;
+      const svgText = decode(last);
+      expect(svgText).toContain('ещё…');
+      return svgText.includes('#ffc107') ? 'open' : 'closed';
+    };
+    const menu = (version, ...labels) => ({ ...frame5(version, ...labels), mode: 'menu' });
+    const moreCalls = () => manager.posts().filter((call) => call.url.includes('/answers/more'));
+
+    it('is drawn "ещё…" at once and keeps its manager polled when alone on screen', async () => {
+      await appearMore();
+      expect(moreShown()).toBe('closed');
+      expect(timers.size).toBe(1);
+      expect(manager.gets()).toHaveLength(1);
+    });
+
+    it('opens the menu: POST without a body, the answer keys redrawn from the answer, the key lit', async () => {
+      await Promise.all([appearAll(), appearMore()]);
+      manager.more = () => ({ status: 200, body: menu('m1', 'terminal', 'zed', 'explorer', 'codex') });
+      await pressMore();
+      expect(moreCalls()).toEqual([{ method: 'POST', url: `${BASE}/claude-wt/answers/more`, ifNoneMatch: undefined, body: undefined }]);
+      expect(shown()).toMatchObject({ 1: 'terminal', 2: 'zed', 3: 'explorer', 4: 'codex' });
+      expect(moreShown()).toBe('open');
+      expect(alerts()).toEqual([]);
+      expect(log).toHaveBeenCalledWith(expect.stringMatching(/: more shown in \d+ ms, menu open, setImage for keys: 1, 2, 3, 4, more$/));
+    });
+
+    it('goes dark again when a poll says the menu is closed', async () => {
+      await Promise.all([appearAll(), appearMore()]);
+      manager.frame = menu('m1', 'terminal');
+      await pressMore();
+      expect(moreShown()).toBe('open');
+      manager.frame = frame('v2', '1a');
+      await tick();
+      expect(moreShown()).toBe('closed');
+      expect(shown()[1]).toBe('1a');
+    });
+
+    it('keeps the light through 304 answers', async () => {
+      await appearMore();
+      manager.frame = menu('m1', 'terminal');
+      await tick();
+      expect(moreShown()).toBe('open');
+      const before = moreImages().length;
+      await tick(2);
+      expect(moreImages()).toHaveLength(before);
+    });
+
+    it('is not lit by a silent manager', async () => {
+      await appearMore();
+      manager.frame = menu('m1', 'terminal');
+      await tick();
+      expect(moreShown()).toBe('open');
+      manager.down = true;
+      await tick(5);
+      expect(moreShown()).toBe('closed');
+    });
+
+    it('drops a poll started before the answer, so the old keys do not come back', async () => {
+      await Promise.all([appearAll(), appearMore()]);
+      const held = holdNext();
+      const slow = tick();
+      manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+      await pressMore();
+      held.resolve(frameResponse(frame('v1', 'old')));
+      await slow;
+      expect(shown()[1]).toBe('terminal');
+      expect(moreShown()).toBe('open');
+    });
+
+    it('an older manager (404): an alert on the key, one line in the log, nothing else changes', async () => {
+      await Promise.all([appearAll(), appearMore()]);
+      const before = images().length;
+      manager.more = () => ({ status: 404, body: { error: 'not found' } });
+      await pressMore();
+      expect(alerts()).toEqual([{ event: 'showAlert', context: ctx(MORE) }]);
+      expect(images()).toHaveLength(before);
+      expect(log.mock.calls.filter(([line]) => line.includes('more'))).toEqual([
+        [expect.stringMatching(/: more answered 404 \(the manager has no "more" menu\) in \d+ ms$/)]
+      ]);
+      // Polling goes on, and the answer keys still work.
+      manager.frame = frame('v2', '2a');
+      await tick();
+      expect(shown()[1]).toBe('2a');
+      await press(1);
+      expect(manager.posts().at(-1).url).toBe(`${BASE}/claude-wt/answers/1/press?v=v2`);
+    });
+
+    it('alerts on an unreadable answer and on no answer', async () => {
+      await appearMore();
+      manager.more = () => ({ status: 200, body: { nonsense: true } });
+      await pressMore();
+      manager.down = true;
+      await pressMore();
+      expect(alerts()).toEqual([
+        { event: 'showAlert', context: ctx(MORE) },
+        { event: 'showAlert', context: ctx(MORE) }
+      ]);
+    });
+
+    it('is dropped while an answer press waits, and drops answer presses while it waits', async () => {
+      await Promise.all([appearAll(), appearMore()]);
+      const held = holdNext();
+      const pressing = press(1);
+      await pressMore();
+      expect(moreCalls()).toEqual([]);
+      expect(log).toHaveBeenCalledWith(`${BASE}: more dropped: the previous press is not answered yet`);
+      held.resolve(Response.json(frame('v2', '2a')));
+      await pressing;
+
+      const heldMore = holdNext();
+      const opening = pressMore();
+      await press(1);
+      expect(manager.posts().filter((call) => call.url.includes('/1/press'))).toHaveLength(1);
+      heldMore.resolve(Response.json(menu('m1', 'terminal')));
+      await opening;
+      expect(moreShown()).toBe('open');
+    });
+
+    it('follows its own manager address', async () => {
+      await Promise.all([appearAll(), appearMore({ managerUrl: 'http://other:1/' })]);
+      manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+      await pressMore();
+      expect(moreCalls().map((call) => call.url)).toEqual(['http://other:1/claude-wt/answers/more']);
+      // The answer keys of 127.0.0.1 are another manager: they keep their pictures.
+      expect(shown()[1]).toBe('1a');
+      expect(moreShown()).toBe('open');
+    });
+
+    it('stops polling when it goes away, and is not pressed after that', async () => {
+      await appearMore();
+      controller.handle(moreEvent('willDisappear'));
+      expect(timers.size).toBe(0);
+      await pressMore();
+      expect(moreCalls()).toEqual([]);
+    });
+
+    describe('openMore (long press on a slot)', () => {
+      it('asks for the session of the slot by the version of the slots', async () => {
+        await appearAll();
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+        const status = await controller.openMore({ managerUrl: BASE, context: 'slot-ctx', slot: 3, version: 'v 1&x' });
+        expect(status).toBe(200);
+        expect(moreCalls().map((call) => call.url)).toEqual([`${BASE}/claude-wt/answers/more?slot=3&v=v%201%26x`]);
+        expect(shown()[1]).toBe('terminal');
+        expect(log).toHaveBeenCalledWith(expect.stringMatching(/: more for slot 3 shown in \d+ ms, menu open/));
+      });
+
+      it('returns 409 without an alert and without touching the keys', async () => {
+        await appearAll();
+        const before = images().length;
+        manager.more = () => ({ status: 409, body: {} });
+        expect(await controller.openMore({ managerUrl: BASE, context: 'slot-ctx', slot: 3, version: 'v0' })).toBe(409);
+        expect(alerts()).toEqual([]);
+        expect(images()).toHaveLength(before);
+      });
+
+      it('alerts on the slot key when the manager is older (404)', async () => {
+        manager.more = () => ({ status: 404, body: {} });
+        expect(await controller.openMore({ managerUrl: BASE, context: 'slot-ctx', slot: 1, version: 'v1' })).toBe(404);
+        expect(alerts()).toEqual([{ event: 'showAlert', context: 'slot-ctx' }]);
+      });
+
+      it('draws only the answer keys of the same manager', async () => {
+        await Promise.all([appear(1), appear(2, { key: 2, managerUrl: 'http://other:1' })]);
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal', 'zed') });
+        await controller.openMore({ managerUrl: 'http://other:1', context: 'slot-ctx', slot: 1, version: 'v1' });
+        expect(shown()).toEqual({ 1: '1a', 2: 'zed' });
+      });
     });
   });
 });

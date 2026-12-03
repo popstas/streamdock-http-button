@@ -41,3 +41,13 @@ export function normalizeAnswerSettings(raw) {
     managerUrl: normalizeManagerUrl(source.managerUrl)
   };
 }
+
+/**
+ * The same for the "Claude more" key: it only needs its manager.
+ *
+ * @param {unknown} raw
+ * @returns {{ managerUrl: string }}
+ */
+export function normalizeMoreSettings(raw) {
+  return { managerUrl: normalizeManagerUrl(asObject(raw).managerUrl) };
+}
