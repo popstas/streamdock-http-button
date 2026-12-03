@@ -131,7 +131,9 @@ streamdock-http-button/
   `keyPicture` в `picture.mjs`; опрос и нажатия — `controller.mjs`.
   Id и версия — `lib/claude-wt/ids.mjs`, с `src/manifest.cjs` не связаны. Спека — `docs/superpowers/specs/`.
 - Клавиши ответов (действие `pro.popstas.claude-wt.answer`, `lib/claude-wt/answers.mjs`, инспектор
-  `claude-answer-pi.*`): свой опрос `GET /claude-wt/answers`, от слотов не зависит. В ответе на нажатие приходят новые
+  `claude-answer-pi.*`): пять клавиш, весь верхний ряд. Свой опрос `GET /claude-wt/answers`, от слотов не зависит.
+  Ключи 1–4 в кадре обязательны, пятый нет: менеджер старше пятой клавиши шлёт 1–4, и клавиша 5 тогда пустая. Старый
+  плагин лишний ключ 5 не смотрит, а `key: 5` в настройках читает как 1, поэтому плагин выкатывать раньше профиля. В ответе на нажатие приходят новые
   кнопки, они рисуются сразу. В этот момент растёт `seq`, чтобы опросы, начатые раньше (и во время нажатия), не вернули
   прошлый вопрос; `etag` сбрасывается. Пока нажатие без ответа, остальные нажатия этого менеджера отбрасываются, со
   строкой в логе. Ответ с `queued: true` приходит до печати: следующий шаг показан сразу, а результат приносит отдельный
@@ -148,8 +150,8 @@ streamdock-http-button/
   `opendeck/`. Всё из корня `opendeck/lib/` едет в httpbutton; общие файлы для claude-wt перечислены в
   `script/build-opendeck.mjs` поимённо — новый импорт добавлять и туда.
 - `script/opendeck-profile.mjs --migrate-slots` — перевод слотов профиля с `imageButton` на claude-wt; порядок — в README.
-  `--add-answers --base <файл> --out <файл>` ставит клавиши ответов 1–4 на пустые позиции (0–3 или
-  `--answer-positions`). Порядок: остановить OpenDeck → бэкап → правка → запуск (подробно — в README).
+  `--add-answers --base <файл> --out <файл>` ставит клавиши ответов 1–5 на пустые позиции (0–4, весь верхний ряд, или
+  пять через `--answer-positions`); клавиши 1–4, что уже стоят, остаются, старая доска получает только пятую. Порядок: остановить OpenDeck → бэкап → правка → запуск (подробно — в README).
 - `script/streamdock-to-opendeck.mjs` + `opendeck/convert/` — конвертер профилей StreamDock → OpenDeck (маппинг действий, список «не перенесено»); порядок применения — в README.
 - Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--plugin httpbutton|claude-wt`, по умолчанию httpbutton; `--reload` перезапускает плагин, `--restart` — OpenDeck).
 
