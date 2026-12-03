@@ -1,10 +1,11 @@
 import { toImageDataUrl } from '../image.mjs';
 import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS, PRESS_TIMEOUT_MS, STALE_AFTER_MS } from './controller.mjs';
-import { BLANK_SVG } from './picture.mjs';
-import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings } from './settings.mjs';
+import { BLANK_SVG, moreSvg } from './picture.mjs';
+import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings, normalizeMoreSettings } from './settings.mjs';
 
 /**
- * @typedef {{ version: string, pictures: Map<number, string> }} Frame what the manager shows on the answer keys
+ * @typedef {{ version: string, pictures: Map<number, string>, mode: string | null }} Frame what the manager shows on
+ *   the answer keys; `mode` is 'menu' while they show the "more" menu
  */
 
 /** What may become of an accepted press. */
@@ -37,7 +38,7 @@ const parseFrame = (body) => {
     throw new Error('unexpected answer about the answer keys');
   }
   for (const key of ANSWER_KEYS) if (!pictures.has(key)) pictures.set(key, BLANK_SVG);
-  return { version: body.version, pictures };
+  return { version: body.version, pictures, mode: typeof body.mode === 'string' ? body.mode : null };
 };
 
 /** The manager leaves the keys that mean nothing now without a label. */
@@ -50,6 +51,9 @@ const isBlank = (svg) => !svg.includes('<text');
  */
 const keyPicture = ({ frame, stale }, { key }) => (stale ? BLANK_SVG : (frame?.pictures.get(key) ?? null));
 
+/** The "more" key is lit only by a live manager that says the menu is open. */
+const isMenuOpen = ({ frame, stale }) => !stale && frame?.mode === 'menu';
+
 /**
  * One controller serves every "Claude answer" key. It is built like
  * createSlotController (one poll per manager, `draw` sends what changed), but
@@ -57,10 +61,16 @@ const keyPicture = ({ frame, stale }, { key }) => (stale ? BLANK_SVG : (frame?.p
  * waiting for a poll. The manager types the answer later, and a separate
  * request in the background brings the result.
  *
- * @param {Parameters<typeof import('./controller.mjs').createSlotController>[0]} deps
+ * It serves the "more" keys too (`moreActionUuid`): they share the managers of
+ * the answer keys, because the answer to their press is a frame of the answer
+ * keys, and their picture follows its `mode`. `openMore` is the same press for
+ * the long press on a slot key.
+ *
+ * @param {Parameters<typeof import('./controller.mjs').createSlotController>[0] & { moreActionUuid?: string }} deps
  */
 export function createAnswersController({
   actionUuid,
+  moreActionUuid,
   send,
   fetch: fetchFn = globalThis.fetch,
   setInterval: setIntervalFn = globalThis.setInterval,
@@ -75,6 +85,9 @@ export function createAnswersController({
    */
   const keys = new Map();
 
+  /** Visible "more" keys. @type {Map<string, { settings: ReturnType<typeof normalizeMoreSettings>, lastPicture: string | null }>} */
+  const moreKeys = new Map();
+
   /**
    * Managers by address. One outlives its keys, so a key that comes back
    * (profile switch) is drawn from memory. `refresh` is a poll owed after the
@@ -84,8 +97,7 @@ export function createAnswersController({
    */
   const managers = new Map();
 
-  const managerOf = (key) => {
-    const url = key.settings.managerUrl;
+  const managerAt = (url) => {
     let manager = managers.get(url);
     if (!manager) {
       manager = {
@@ -104,22 +116,31 @@ export function createAnswersController({
     }
     return manager;
   };
+  const managerOf = (key) => managerAt(key.settings.managerUrl);
+
+  /** Sends the picture if the key does not show it already. */
+  const drawKey = (context, key, picture) => {
+    if (picture === null || picture === key.lastPicture) return false;
+    key.lastPicture = picture;
+    const image = toImageDataUrl(encoder.encode(picture), 'image/svg+xml');
+    send({ event: 'setImage', context, payload: { image, target: 0 } });
+    return true;
+  };
 
   /**
    * No change, no setImage, for the same reason as on slots.
    *
-   * @returns {number[]} numbers of the redrawn keys
+   * @returns {(number | 'more')[]} numbers of the redrawn keys, 'more' for a "more" key
    */
   const draw = (manager) => {
     const redrawn = [];
     for (const [context, key] of keys) {
       if (key.settings.managerUrl !== manager.url) continue;
-      const picture = keyPicture(manager, key.settings);
-      if (picture === null || picture === key.lastPicture) continue;
-      key.lastPicture = picture;
-      const image = toImageDataUrl(encoder.encode(picture), 'image/svg+xml');
-      send({ event: 'setImage', context, payload: { image, target: 0 } });
-      redrawn.push(key.settings.key);
+      if (drawKey(context, key, keyPicture(manager, key.settings))) redrawn.push(key.settings.key);
+    }
+    for (const [context, key] of moreKeys) {
+      if (key.settings.managerUrl !== manager.url) continue;
+      if (drawKey(context, key, moreSvg(isMenuOpen(manager)))) redrawn.push('more');
     }
     return redrawn;
   };
@@ -128,7 +149,7 @@ export function createAnswersController({
    * The manager answered.
    *
    * @param {{ frame: Frame, etag: string | null } | null} fresh null = the known keys are still right
-   * @returns {number[]} numbers of the redrawn keys
+   * @returns {(number | 'more')[]} numbers of the redrawn keys
    */
   const accept = (manager, fresh) => {
     if (fresh) Object.assign(manager, fresh);
@@ -186,7 +207,7 @@ export function createAnswersController({
    * @returns {Promise<unknown>} settles with the first polls of the started ones
    */
   const updatePolling = () => {
-    const used = new Set([...keys.values()].map(managerOf));
+    const used = new Set([...keys.values(), ...moreKeys.values()].map(managerOf));
     const started = [];
     for (const manager of managers.values()) {
       if (used.has(manager) && manager.timer === null) {
@@ -203,8 +224,8 @@ export function createAnswersController({
     return Promise.all(started);
   };
 
-  const show = (context, key) => {
-    keys.set(context, key);
+  const show = (context, key, into = keys) => {
+    into.set(context, key);
     draw(managerOf(key));
     return updatePolling();
   };
@@ -335,11 +356,98 @@ export function createAnswersController({
   };
 
   /**
+   * Opens or closes the "more" menu on the answer keys of a manager: the
+   * "more" key itself, or a long press on a slot key (then for the session of
+   * that slot, by the version of the slots the key showed). The answer is a
+   * frame of the answer keys and is drawn at once, as after a press.
+   *
+   * @param {{ managerUrl: string, context: string, slot?: number, version?: string }} press
+   *   `context` is the pressed key, for the alert
+   * @returns {Promise<number | null>} status of the answer, null when nothing was sent or nothing came
+   */
+  const openMore = async ({ managerUrl, context, slot, version }) => {
+    const manager = managerAt(managerUrl);
+    const what = slot === undefined ? 'more' : `more for slot ${slot}`;
+    // The menu is a toggle, and an answer press that lands on a menu item
+    // would do something else than its key showed.
+    if (manager.pressing) {
+      log(`${manager.url}: ${what} dropped: the previous press is not answered yet`);
+      return null;
+    }
+    manager.pressing = true;
+
+    const query = slot === undefined ? '' : `?slot=${slot}&v=${encodeURIComponent(version ?? '')}`;
+    const startedAt = now();
+    try {
+      const response = await fetchFn(`${manager.url}/claude-wt/answers/more${query}`, {
+        method: 'POST',
+        signal: AbortSignal.timeout(PRESS_TIMEOUT_MS)
+      });
+      const took = `${now() - startedAt} ms`;
+      if (response.status === 409 && slot !== undefined) {
+        // The slots changed under the key: the slot controller re-reads them.
+        await drain(response);
+        log(`${manager.url}: ${what} answered 409 in ${took}`);
+        return 409;
+      }
+      if (response.status !== 200) {
+        await drain(response);
+        const hint = response.status === 404 ? ' (the manager has no "more" menu)' : '';
+        log(`${manager.url}: ${what} answered ${response.status}${hint} in ${took}`);
+        send({ event: 'showAlert', context });
+        return response.status;
+      }
+      const frame = parseFrame(await response.json());
+      // As after a press: polls started before may know less than this answer.
+      manager.seq++;
+      const redrawn = accept(manager, { frame, etag: null }).join(', ') || 'none';
+      log(`${manager.url}: ${what} shown in ${took}, menu ${frame.mode === 'menu' ? 'open' : 'closed'}, setImage for keys: ${redrawn}`);
+      return 200;
+    } catch (error) {
+      log(`${manager.url}: ${what} failed in ${now() - startedAt} ms: ${errorText(error)}`);
+      send({ event: 'showAlert', context });
+      return null;
+    } finally {
+      manager.pressing = false;
+      if (manager.refresh) {
+        manager.refresh = false;
+        refresh(manager);
+      }
+    }
+  };
+
+  /** Messages of the "more" keys. */
+  const handleMore = (message) => {
+    const { event, context } = message;
+    switch (event) {
+      case 'willAppear':
+        return show(context, { settings: normalizeMoreSettings(message.payload?.settings), lastPicture: null }, moreKeys);
+      case 'didReceiveSettings': {
+        const key = moreKeys.get(context);
+        if (!key) return;
+        return show(context, { ...key, settings: normalizeMoreSettings(message.payload?.settings) }, moreKeys);
+      }
+      case 'willDisappear':
+        moreKeys.delete(context);
+        updatePolling();
+        return;
+      case 'keyUp': {
+        const key = moreKeys.get(context);
+        if (!key) return;
+        return openMore({ managerUrl: key.settings.managerUrl, context });
+      }
+      default:
+    }
+  };
+
+  /**
    * @param {{ event?: string, action?: string, context?: string, payload?: { settings?: unknown } }} message
    * @returns {Promise<unknown> | void} resolves when the handler's own work is done (for tests)
    */
   const handle = (message) => {
-    if (!message || message.action !== actionUuid || !message.context) return;
+    if (!message || !message.context) return;
+    if (moreActionUuid && message.action === moreActionUuid) return handleMore(message);
+    if (message.action !== actionUuid) return;
     const { event, context } = message;
 
     switch (event) {
@@ -367,8 +475,9 @@ export function createAnswersController({
 
   const stopAll = () => {
     keys.clear();
+    moreKeys.clear();
     updatePolling();
   };
 
-  return { handle, size: () => keys.size, stopAll };
+  return { handle, openMore, size: () => keys.size + moreKeys.size, stopAll };
 }

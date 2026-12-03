@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSlotController, POLL_INTERVAL_MS } from './controller.mjs';
+import { createSlotController, LONG_PRESS_MS, POLL_INTERVAL_MS } from './controller.mjs';
 import { ACTION_UUID } from './ids.mjs';
 
 const BASE = 'http://127.0.0.1:9722';
@@ -398,5 +398,154 @@ describe('claude-wt slot controller', () => {
         { event: 'showAlert', context: ctx(1) }
       ]);
     });
+  });
+});
+
+describe('claude-wt slot controller: long press opens the more menu', () => {
+  let manager, sent, timers, timeouts, clock, log, opened, openStatus, controller;
+
+  beforeEach(() => {
+    manager = fakeManager();
+    sent = [];
+    timers = new Map();
+    timeouts = new Map();
+    clock = 1_000_000;
+    log = vi.fn();
+    opened = [];
+    openStatus = 200;
+    let nextTimer = 1;
+    controller = createSlotController({
+      actionUuid: ACTION_UUID,
+      send: (message) => sent.push(message),
+      fetch: (url, init = {}) => {
+        manager.calls.push({ method: init.method ?? 'GET', url, ifNoneMatch: init.headers?.['If-None-Match'] });
+        return manager.fetch(url, init);
+      },
+      setInterval: (fn, delay) => {
+        timers.set(nextTimer, { fn, delay });
+        return nextTimer++;
+      },
+      clearInterval: (id) => timers.delete(id),
+      setTimeout: (fn, delay) => {
+        timeouts.set(nextTimer, { fn, delay });
+        return nextTimer++;
+      },
+      clearTimeout: (id) => timeouts.delete(id),
+      now: () => clock,
+      log,
+      openMore: async (press) => {
+        opened.push(press);
+        return openStatus;
+      }
+    });
+  });
+
+  const appear = (n, settings = { slot: n }) => controller.handle(event('willAppear', n, settings));
+  const down = (n) => controller.handle(event('keyDown', n));
+  const up = (n) => controller.handle(event('keyUp', n));
+  const alerts = () => sent.filter((message) => message.event === 'showAlert');
+  /** The held key's timer goes off, as after LONG_PRESS_MS. */
+  const holdOut = async () => {
+    const pending = [...timeouts.entries()];
+    for (const [id, { fn }] of pending) {
+      timeouts.delete(id);
+      await fn();
+    }
+  };
+  const tick = async () => {
+    clock += POLL_INTERVAL_MS;
+    await Promise.all([...timers.values()].map(({ fn }) => fn()));
+  };
+
+  it('fires while the key is held, with the slot and the version it showed on keyDown', async () => {
+    await Promise.all([appear(1), appear(2)]);
+    down(2);
+    expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([LONG_PRESS_MS]);
+    expect(opened).toEqual([]);
+    await holdOut();
+    expect(opened).toEqual([{ managerUrl: BASE, context: ctx(2), slot: 2, version: 'v1' }]);
+    expect(manager.posts()).toEqual([]); // the window is not raised
+  });
+
+  it('raises nothing on the release after a long press', async () => {
+    await appear(1);
+    down(1);
+    await holdOut();
+    await up(1);
+    expect(manager.posts()).toEqual([]);
+    expect(opened).toHaveLength(1);
+  });
+
+  it('a short press raises the window as before and opens nothing', async () => {
+    await appear(1);
+    down(1);
+    await up(1);
+    expect(timeouts.size).toBe(0);
+    expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/slot/1/press?v=v1`]);
+    expect(opened).toEqual([]);
+    // The next one is a press of its own, not a leftover of a long press.
+    down(1);
+    await up(1);
+    expect(manager.posts()).toHaveLength(2);
+  });
+
+  it('sends nothing when the slots changed while the key was held', async () => {
+    await appear(1);
+    down(1);
+    manager.version = 'v2';
+    await tick();
+    await holdOut();
+    expect(opened).toEqual([]);
+    expect(log).toHaveBeenCalledWith(`${BASE}: long press of slot 1 dropped: the slots changed while it was held down`);
+    // Nor does the release raise the window: the key was held long enough.
+    await up(1);
+    expect(manager.posts()).toEqual([]);
+  });
+
+  it('re-reads the slots at once on 409, unconditionally and without an alert', async () => {
+    await appear(1);
+    openStatus = 409;
+    manager.labels = ['fresh'];
+    down(1);
+    const gets = manager.gets().length;
+    await holdOut();
+    expect(manager.gets().slice(gets)).toEqual([{ method: 'GET', url: SLOTS_URL, ifNoneMatch: undefined }]);
+    expect(alerts()).toEqual([]);
+  });
+
+  it('is not armed on a blank slot or before the first snapshot', async () => {
+    manager.down = true;
+    await appear(1);
+    down(1);
+    await appear(3);
+    down(3);
+    expect(timeouts.size).toBe(0);
+  });
+
+  it('is disarmed by the key going away and by stopAll', async () => {
+    await Promise.all([appear(1), appear(2)]);
+    down(1);
+    controller.handle(event('willDisappear', 1));
+    down(2);
+    controller.stopAll();
+    expect(timeouts.size).toBe(0);
+    expect(opened).toEqual([]);
+  });
+
+  it('does nothing on keyDown without openMore', async () => {
+    const plain = createSlotController({
+      actionUuid: ACTION_UUID,
+      send: () => {},
+      fetch: manager.fetch,
+      setInterval: () => 1,
+      clearInterval: () => {},
+      setTimeout: (fn, delay) => {
+        timeouts.set('plain', { fn, delay });
+        return 'plain';
+      }
+    });
+    await plain.handle(event('willAppear', 1, { slot: 1 }));
+    plain.handle(event('keyDown', 1));
+    expect(timeouts.size).toBe(0);
   });
 });

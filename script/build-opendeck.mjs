@@ -37,6 +37,8 @@ const plugins = [
       'claude-wt-pi.mjs',
       'claude-answer-pi.html',
       'claude-answer-pi.mjs',
+      'claude-more-pi.html',
+      'claude-more-pi.mjs',
       // What it shares with httpbutton; settings.mjs is there for pi-logic.mjs.
       ...['args', 'image', 'pi-logic', 'settings'].map((name) => `lib/${name}.mjs`),
       ...modules('lib/claude-wt')

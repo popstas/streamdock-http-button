@@ -14,11 +14,15 @@
 //   node script/opendeck-profile.mjs --add-answers --base "Windows Controller.json" --out answers.json
 //   node script/opendeck-profile.mjs --add-answers --answer-positions 12,13,14,15,17 --base ... --out ...
 //
+// Puts the "Claude more" key of the same plugin on one position; a key that is there is
+// replaced only with --replace, and the script says which one:
+//   node script/opendeck-profile.mjs --add-more --more-position 14 --replace --base "Windows Controller.json" --out more.json
+//
 // Keys: index = row * 6 + column. On the HSV293S columns 0-4 hold the 15
 // screens; 5, 11 and 17 are the sixth column.
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { addAnswerKeys, buildProfile, KEY_COUNT, migrateSlotKeys, slotSettings } from '../opendeck/profile.mjs';
+import { addAnswerKeys, buildProfile, KEY_COUNT, migrateSlotKeys, putMoreKey, slotSettings } from '../opendeck/profile.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -30,7 +34,10 @@ const { values } = parseArgs({
     interval: { type: 'string', default: '60000' },
     'migrate-slots': { type: 'boolean', default: false },
     'add-answers': { type: 'boolean', default: false },
-    'answer-positions': { type: 'string' }
+    'answer-positions': { type: 'string' },
+    'add-more': { type: 'boolean', default: false },
+    'more-position': { type: 'string' },
+    replace: { type: 'boolean', default: false }
   }
 });
 
@@ -54,7 +61,34 @@ const isSameFile = (a, b) => {
 // Without this check a forgotten --add-answers would put imageButton slots on the keys.
 if (values['answer-positions'] && !values['add-answers']) usage('--answer-positions needs --add-answers');
 
-if (values['add-answers']) {
+if ((values['more-position'] || values.replace) && !values['add-more']) usage('--more-position and --replace need --add-more');
+
+if (values['add-more']) {
+  if (values['add-answers'] || values['migrate-slots']) usage('--add-more is a separate step, run one at a time');
+  if (!values.base) usage('--add-more needs --base <profile.json>');
+  if (values.positions) usage('--positions is for imageButton slots, the "more" key takes --more-position');
+  if (!values['more-position']?.trim()) usage('--add-more needs --more-position <0..17>');
+
+  let result;
+  try {
+    result = putMoreKey(readProfile(values.base), Number(values['more-position']), { replace: values.replace });
+    if (values.out && existsSync(values.out) && isSameFile(values.out, values.base)) {
+      usage('--out is the same file as --base, choose another one');
+    }
+    output(result.profile);
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+  const at = values['more-position'].trim();
+  console.error(
+    !result.added
+      ? `the "more" key is already on ${at}, the profile is the same`
+      : result.replaced
+        ? `put the "more" key on ${at}, replaced: ${result.replaced}`
+        : `put the "more" key on ${at}`
+  );
+} else if (values['add-answers']) {
   if (values['migrate-slots']) usage('--add-answers and --migrate-slots are separate steps, run one at a time');
   if (!values.base) usage('--add-answers needs --base <profile.json>');
   if (values.positions) usage('--positions is for imageButton slots, answer keys take --answer-positions');

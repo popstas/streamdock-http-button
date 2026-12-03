@@ -10,6 +10,9 @@ export const POLL_TIMEOUT_MS = 1500;
 export const STALE_AFTER_MS = 9000;
 // A press raises a window, which takes longer than reading a snapshot.
 export const PRESS_TIMEOUT_MS = 10000;
+// Held this long, a slot key opens the "more" menu for its session instead of
+// raising the window. Fires while held, not on release.
+export const LONG_PRESS_MS = 500;
 
 const encoder = new TextEncoder();
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
@@ -49,9 +52,12 @@ const parseSnapshot = (body) => {
  *   fetch?: typeof fetch,
  *   setInterval?: typeof setInterval,
  *   clearInterval?: typeof clearInterval,
+ *   setTimeout?: typeof setTimeout,
+ *   clearTimeout?: typeof clearTimeout,
  *   now?: () => number,
  *   log?: (line: string) => void,
- * }} deps
+ *   openMore?: (press: { managerUrl: string, context: string, slot: number, version: string }) => Promise<number | null>,
+ * }} deps `openMore` (the answers controller's) turns on the long press; without it keyDown means nothing
  */
 export function createSlotController({
   actionUuid,
@@ -59,10 +65,18 @@ export function createSlotController({
   fetch: fetchFn = globalThis.fetch,
   setInterval: setIntervalFn = globalThis.setInterval,
   clearInterval: clearIntervalFn = globalThis.clearInterval,
+  setTimeout: setTimeoutFn = globalThis.setTimeout,
+  clearTimeout: clearTimeoutFn = globalThis.clearTimeout,
   now = Date.now,
-  log = () => {}
+  log = () => {},
+  openMore
 }) {
-  /** Visible keys. @type {Map<string, { settings: ReturnType<typeof normalizeSettings>, lastPicture: string | null }>} */
+  /**
+   * Visible keys. `hold` is a key held down: its long press timer, or `fired`
+   * once the long press went off, so the release raises nothing.
+   *
+   * @type {Map<string, { settings: ReturnType<typeof normalizeSettings>, lastPicture: string | null, hold?: { timer: any } | { fired: true } | null }>}
+   */
   const keys = new Map();
 
   /**
@@ -183,9 +197,58 @@ export function createSlotController({
     return updatePolling();
   };
 
+  /** Forgets a key held down, and its timer. */
+  const releaseHold = (key) => {
+    const hold = key?.hold;
+    if (key) key.hold = null;
+    if (hold && 'timer' in hold) clearTimeoutFn(hold.timer);
+    return hold;
+  };
+
+  /**
+   * keyDown: the slot and the version it shows now are what a long press
+   * means. Nothing is armed for a blank key or before the first snapshot.
+   */
+  const holdDown = (context) => {
+    const key = keys.get(context);
+    if (!key || !openMore) return;
+    releaseHold(key);
+    const manager = managerOf(key);
+    const { slot, managerUrl } = key.settings;
+    if (slotSvg(manager.snapshot, slot) === null) return;
+    const { version } = manager.snapshot;
+    const hold = { timer: null };
+    hold.timer = setTimeoutFn(() => longPress(context, key, hold, { slot, managerUrl, version }), LONG_PRESS_MS);
+    key.hold = hold;
+  };
+
+  /** @returns {Promise<void> | undefined} for tests */
+  const longPress = (context, key, hold, { slot, managerUrl, version }) => {
+    // Released, held again, or gone meanwhile.
+    if (key.hold !== hold || keys.get(context) !== key) return;
+    key.hold = { fired: true };
+    const manager = managerOf(key);
+    // Settings changed or the slots changed under the finger: the key may show
+    // another session now, so nothing is sent.
+    if (key.settings.slot !== slot || key.settings.managerUrl !== managerUrl || manager.snapshot?.version !== version) {
+      log(`${manager.url}: long press of slot ${slot} dropped: the slots changed while it was held down`);
+      return;
+    }
+    log(`${manager.url}: long press of slot ${slot}, opening the more menu`);
+    return (async () => {
+      const status = await openMore({ managerUrl, context, slot, version });
+      if (status === 409) {
+        log(`${manager.url}: long press of slot ${slot} answered 409, re-reading the slots`);
+        if (manager.timer !== null) await poll(manager, { unconditional: true });
+      }
+    })();
+  };
+
   const press = async (context) => {
     const key = keys.get(context);
     if (!key) return;
+    // The long press has done its work, the release raises nothing.
+    if (releaseHold(key)?.fired) return;
     const { slot } = key.settings;
     const manager = managerOf(key);
     // Without a version the manager would raise whatever is in the slot now,
@@ -227,12 +290,17 @@ export function createSlotController({
       case 'didReceiveSettings': {
         const key = keys.get(context);
         if (!key) return;
-        return show(context, { ...key, settings: normalizeSettings(message.payload?.settings) });
+        // A key held down while its settings change means nothing any more.
+        releaseHold(key);
+        return show(context, { ...key, hold: null, settings: normalizeSettings(message.payload?.settings) });
       }
       case 'willDisappear':
+        releaseHold(keys.get(context));
         keys.delete(context);
         updatePolling();
         return;
+      case 'keyDown':
+        return holdDown(context);
       case 'keyUp':
         return press(context);
       default:
@@ -240,6 +308,7 @@ export function createSlotController({
   };
 
   const stopAll = () => {
+    for (const key of keys.values()) releaseHold(key);
     keys.clear();
     updatePolling();
   };

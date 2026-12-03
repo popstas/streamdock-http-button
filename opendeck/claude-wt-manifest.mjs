@@ -1,4 +1,4 @@
-import { ACTION_UUID, ANSWER_ACTION_UUID, VERSION } from './lib/claude-wt/ids.mjs';
+import { ACTION_UUID, ANSWER_ACTION_UUID, MORE_ACTION_UUID, VERSION } from './lib/claude-wt/ids.mjs';
 
 // Files keep their source names in the build, so relative imports are the same
 // in both. Image paths carry no extension: OpenDeck appends .png itself.
@@ -28,19 +28,31 @@ export const ANSWER_ACTION = {
   States: [{ Image: 'images/default', FontSize: 10, TitleAlignment: 'top', ShowTitle: true }]
 };
 
+/** The "Claude more" action: the "more" menu on the answer keys. */
+export const MORE_ACTION = {
+  Name: 'Claude more',
+  UUID: MORE_ACTION_UUID,
+  Tooltip: 'Shows the "more" menu (terminal, zed, explorer, codex, pr) on the answer keys for the active window; press again to go back',
+  Icon: ICON,
+  PropertyInspectorPath: 'claude-more-pi.html',
+  Controllers: ['Keypad'],
+  SupportedInMultiActions: false,
+  States: [{ Image: 'images/default', FontSize: 10, TitleAlignment: 'top', ShowTitle: true }]
+};
+
 /** manifest.json of the claude-wt plugin. */
 export function buildClaudeWtManifest() {
   return {
     Name: 'claude-wt',
     Author: 'popstas',
     Version: VERSION,
-    Description: 'Claude Code sessions of claude-wt on keys: state at a glance, press raises the window; answers to questions of the agent',
+    Description: 'Claude Code sessions of claude-wt on keys: state at a glance, press raises the window; answers to questions of the agent; the "more" menu',
     Icon: ICON,
     CategoryIcon: ICON,
     Category: 'claude-wt',
     CodePath: 'claude-wt-plugin.mjs',
     OS: [{ Platform: 'windows' }, { Platform: 'linux' }, { Platform: 'mac' }],
     SDKVersion: 2,
-    Actions: [SLOT_ACTION, ANSWER_ACTION]
+    Actions: [SLOT_ACTION, ANSWER_ACTION, MORE_ACTION]
   };
 }
