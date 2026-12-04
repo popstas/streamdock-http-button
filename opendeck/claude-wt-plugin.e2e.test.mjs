@@ -70,7 +70,8 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
       } else if (req.method === 'POST' && answerPress) {
         const version = url.searchParams.get('v');
         const status = version === answers.frame.version ? 200 : 409;
-        answers.presses.push({ key: Number(answerPress[1]), version, status });
+        const hold = url.searchParams.get('hold');
+        answers.presses.push({ key: Number(answerPress[1]), version, status, ...(hold !== null && { hold }) });
         if (status === 200) Object.assign(answers, answers.next);
         res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(answers.frame));
       } else if (req.method === 'GET' && url.pathname === '/claude-wt/slots') {
@@ -247,6 +248,28 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     await until(() => answerPictures(1).at(-1) === svg('Enter'));
     expect(manager.answers.presses.at(-1)).toEqual({ key: 5, version: 'a3', status: 200 });
     expect(answerPictures(5).at(-1)).not.toContain('<text');
+    expect(received.some((message) => message.event === 'showAlert')).toBe(false);
+  }, 20000);
+
+  it('sends a held answer key with hold=1 while it is held, and nothing on its release', async () => {
+    manager.answers.frame = answerFrame('a1', '1a', '1b');
+    await registered();
+    appearAnswers();
+    await until(() => answerPictures(1).length);
+
+    manager.answers.next = { frame: answerFrame('a2', '2a', '2b') };
+    emitAnswer('keyDown', 1);
+    await until(() => manager.answers.presses.length, 3000);
+    expect(manager.answers.presses).toEqual([{ key: 1, version: 'a1', status: 200, hold: '1' }]);
+    await until(() => answerPictures(1).at(-1) === svg('2a'));
+    emitAnswer('keyUp', 1);
+    await pause(300);
+    expect(manager.answers.presses).toHaveLength(1);
+
+    // A short press goes on keyUp, without the flag.
+    pushAnswer(2);
+    await until(() => manager.answers.presses.length === 2);
+    expect(manager.answers.presses[1]).toEqual({ key: 2, version: 'a2', status: 200 });
     expect(received.some((message) => message.event === 'showAlert')).toBe(false);
   }, 20000);
 
