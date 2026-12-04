@@ -303,6 +303,17 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     await until(() => manager.answers.held.length === 1);
     await pause(500);
     expect(manager.answers.gets).toBe(gets + 1);
+
+    // A press while a request is held: the POST does not wait for it, the next keys come from its answer.
+    manager.answers.next = { frame: answerFrame('a3', 'y') };
+    const pressedAt = Date.now();
+    pushAnswer(1);
+    await until(() => manager.answers.presses.length);
+    expect(manager.answers.presses).toEqual([{ key: 1, version: 'a2', status: 200 }]);
+    await until(() => answerPictures(1).length === 3);
+    expect(answerPictures(1)[2]).toBe(svg('y'));
+    expect(Date.now() - pressedAt).toBeLessThan(500);
+    expect(received.some((message) => message.event === 'showAlert')).toBe(false);
   }, 20000);
 
   it('keeps one poll working while the other one fails', async () => {
