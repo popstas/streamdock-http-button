@@ -24,9 +24,18 @@ const send = (message) => {
 
 // Each one takes the messages of its own actions and has its own polls. The
 // "more" keys belong to the answers: the answer to their press is a frame of the
-// answer keys. A long press on a slot opens the same menu through it.
-const answers = createAnswersController({ actionUuid: ANSWER_ACTION_UUID, moreActionUuid: MORE_ACTION_UUID, send, log });
-const controllers = [createSlotController({ actionUuid: ACTION_UUID, send, log, openMore: answers.openMore }), answers];
+// answer keys. A long press on a slot opens the same menu through it, and the
+// menu opening or closing re-reads the slots: the middle row shows the children
+// of the session while it is open.
+const answers = createAnswersController({
+  actionUuid: ANSWER_ACTION_UUID,
+  moreActionUuid: MORE_ACTION_UUID,
+  send,
+  log,
+  onMenuChange: (managerUrl) => slots.refresh(managerUrl)
+});
+const slots = createSlotController({ actionUuid: ACTION_UUID, send, log, openMore: answers.openMore });
+const controllers = [slots, answers];
 
 socket.addEventListener('open', () => {
   socket.send(JSON.stringify({ event: registerEvent, uuid: pluginUUID }));
