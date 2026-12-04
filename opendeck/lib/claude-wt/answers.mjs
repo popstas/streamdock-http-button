@@ -12,6 +12,17 @@ import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings, normalizeMo
 /** What may become of an accepted press. */
 const RESULTS = ['sent', 'refused', 'unclear', 'dropped'];
 
+/**
+ * How long a newer manager holds a request for the keys (`?wait=`): exactly
+ * 8 s, under the stale mark (STALE_AFTER_MS, 9 s), so a quiet manager answers
+ * 304 before the keys could go blank (Stas's decision of 04.12).
+ */
+export const LONG_POLL_WAIT_MS = 8000;
+/** The sign of a manager that can hold the request: any answer about the keys carries it. */
+const WAIT_HEADER = 'x-answers-wait';
+/** A 304 to a held request sooner than this means the manager did not wait: pause, do not spin. */
+const QUICK_ANSWER_MS = 1000;
+
 const encoder = new TextEncoder();
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
 
@@ -104,7 +115,11 @@ export function createAnswersController({
    * (profile switch) is drawn from memory. `refresh` is a poll owed after the
    * press that waits for its answer now.
    *
-   * @type {Map<string, { url: string, timer: any, frame: Frame | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number, pressing: boolean, refresh: boolean }>}
+   * `timer` is the poll every 2 s (an older manager), `loop` the token of the
+   * running long poll (a newer one); at most one of them is set. `abort` stops
+   * the request the loop holds, `pause` is its wait after a failure.
+   *
+   * @type {Map<string, { url: string, timer: any, loop: object | null, abort: AbortController | null, pause: { timer: any, resolve: () => void } | null, frame: Frame | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number, pressing: boolean, refresh: boolean }>}
    */
   const managers = new Map();
 
@@ -114,6 +129,9 @@ export function createAnswersController({
       manager = {
         url,
         timer: null,
+        loop: null,
+        abort: null,
+        pause: null,
         frame: null,
         etag: null,
         lastAnswerAt: 0,
@@ -171,34 +189,59 @@ export function createAnswersController({
     return draw(manager);
   };
 
-  /** Returns the new frame and its ETag, or null for "not modified". */
-  const fetchFrame = async (manager) => {
+  /**
+   * A timeout that `abort` of the manager can cut short. Without
+   * AbortSignal.any: one controller, the timeout passes its reason on.
+   */
+  const abortable = (manager, ms) => {
+    const controller = new AbortController();
+    const timeout = AbortSignal.timeout(ms);
+    timeout.addEventListener('abort', () => controller.abort(timeout.reason), { once: true });
+    manager.abort = controller;
+    return controller.signal;
+  };
+
+  /**
+   * Returns the new frame and its ETag (`fresh`, null for "not modified") and
+   * whether the manager can hold the request (`long`). With `wait` the request
+   * may be held that long, and the loop can abort it.
+   */
+  const fetchFrame = async (manager, wait) => {
     const conditional = manager.frame && manager.etag;
-    const response = await fetchFn(`${manager.url}/claude-wt/answers`, {
-      signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
+    const response = await fetchFn(`${manager.url}/claude-wt/answers${wait ? `?wait=${wait}` : ''}`, {
+      signal: wait ? abortable(manager, wait + POLL_TIMEOUT_MS) : AbortSignal.timeout(POLL_TIMEOUT_MS),
       cache: 'no-store',
       headers: conditional ? { 'If-None-Match': manager.etag } : {}
     });
-    if (response.status === 304 && conditional) return null;
+    const long = response.headers.get(WAIT_HEADER) !== null;
+    if (response.status === 304 && conditional) return { fresh: null, long };
     if (!response.ok) {
       await drain(response);
       throw new Error(`/claude-wt/answers answered ${response.status}`);
     }
-    return { frame: parseFrame(await response.json()), etag: response.headers.get('etag') };
+    return { fresh: { frame: parseFrame(await response.json()), etag: response.headers.get('etag') }, long };
   };
 
-  /** An outcome is dropped, errors included, when something newer came meanwhile or polling stopped. */
-  const poll = async (manager) => {
+  /**
+   * An outcome is dropped, errors included, when something newer came
+   * meanwhile or polling stopped.
+   *
+   * @returns {Promise<'long' | 'short' | 'unchanged' | 'error' | 'dropped'>} `long`/`short` — an answer from a
+   *   manager with or without the sign; `unchanged` — a 304 from one with the sign
+   */
+  const poll = async (manager, wait = 0) => {
     const seq = ++manager.seq;
     try {
-      const fresh = await fetchFrame(manager);
-      if (manager.seq !== seq) return;
+      const { fresh, long } = await fetchFrame(manager, wait);
+      if (manager.seq !== seq) return 'dropped';
 
       const changed = fresh && fresh.frame.version !== manager.frame?.version;
       const redrawn = accept(manager, fresh);
       if (changed) log(`${manager.url}: answers version ${fresh.frame.version}, setImage for keys: ${redrawn.join(', ') || 'none'}`);
+      if (!long) return 'short';
+      return fresh ? 'long' : 'unchanged';
     } catch (error) {
-      if (manager.seq !== seq) return;
+      if (manager.seq !== seq) return 'dropped';
       const message = errorText(error);
       // One line per distinct failure: a dead manager must not fill the log.
       if (message !== manager.lastError) log(`${manager.url}: answers poll failed: ${message}`);
@@ -209,7 +252,90 @@ export function createAnswersController({
         log(`${manager.url}: no answer, answer keys are blank`);
         draw(manager);
       }
+      return 'error';
     }
+  };
+
+  /** Waits `ms`, unless the loop is restarted or stopped meanwhile. */
+  const pauseLoop = (manager, ms) =>
+    new Promise((resolve) => {
+      manager.pause = {
+        resolve,
+        timer: setTimeoutFn(() => {
+          manager.pause = null;
+          resolve();
+        }, ms)
+      };
+    });
+
+  /** Cuts the held request and the pause short; the poll it was in is dropped. */
+  const interruptLoop = (manager) => {
+    manager.seq++;
+    manager.abort?.abort();
+    manager.abort = null;
+    if (manager.pause) {
+      clearTimeoutFn(manager.pause.timer);
+      manager.pause.resolve();
+      manager.pause = null;
+    }
+  };
+
+  /**
+   * The long poll of a newer manager: one request at a time, the next one as
+   * soon as the answer is drawn. After a failure, a pause of 2 s as before, and
+   * the next request does not wait, so the keys come back at once. An answer
+   * without the sign (the manager was rolled back) goes back to the poll every
+   * 2 s. Ends when `loop` is no longer its token: keys gone, or another loop.
+   */
+  const runLoop = async (manager, token) => {
+    let wait = LONG_POLL_WAIT_MS;
+    while (manager.loop === token) {
+      const startedAt = now();
+      const waited = wait;
+      const outcome = await poll(manager, wait);
+      if (manager.loop !== token) return;
+      manager.abort = null;
+      wait = LONG_POLL_WAIT_MS;
+      if (outcome === 'short') {
+        manager.loop = null;
+        manager.timer = setIntervalFn(() => pollEvery(manager), POLL_INTERVAL_MS);
+        return;
+      }
+      if (outcome === 'error') {
+        wait = 0;
+        await pauseLoop(manager, POLL_INTERVAL_MS);
+      } else if (outcome === 'unchanged' && waited && now() - startedAt < QUICK_ANSWER_MS) {
+        await pauseLoop(manager, POLL_INTERVAL_MS);
+      }
+    }
+  };
+
+  const startLoop = (manager) => {
+    const token = {};
+    manager.loop = token;
+    runLoop(manager, token);
+  };
+
+  /**
+   * One poll of the 2 s timer, and the first poll of every manager: it never
+   * waits. An answer with the sign moves the manager to the long poll.
+   */
+  const pollEvery = async (manager) => {
+    const outcome = await poll(manager);
+    if ((outcome === 'long' || outcome === 'unchanged') && manager.timer !== null) {
+      clearIntervalFn(manager.timer);
+      manager.timer = null;
+      startLoop(manager);
+    }
+  };
+
+  const isPolled = (manager) => manager.timer !== null || manager.loop !== null;
+
+  const stopPolling = (manager) => {
+    if (manager.timer !== null) clearIntervalFn(manager.timer);
+    manager.timer = null;
+    manager.loop = null;
+    interruptLoop(manager);
   };
 
   /**
@@ -221,15 +347,13 @@ export function createAnswersController({
     const used = new Set([...keys.values(), ...moreKeys.values()].map(managerOf));
     const started = [];
     for (const manager of managers.values()) {
-      if (used.has(manager) && manager.timer === null) {
+      if (used.has(manager) && !isPolled(manager)) {
         // The silence while nobody asked does not count.
         manager.lastAnswerAt = now();
-        manager.timer = setIntervalFn(() => poll(manager), POLL_INTERVAL_MS);
-        started.push(poll(manager));
-      } else if (!used.has(manager) && manager.timer !== null) {
-        clearIntervalFn(manager.timer);
-        manager.timer = null;
-        manager.seq++;
+        manager.timer = setIntervalFn(() => pollEvery(manager), POLL_INTERVAL_MS);
+        started.push(pollEvery(manager));
+      } else if (!used.has(manager) && isPolled(manager)) {
+        stopPolling(manager);
       }
     }
     return Promise.all(started);
@@ -255,6 +379,9 @@ export function createAnswersController({
    */
   const refresh = (manager) => {
     if (manager.pressing) manager.refresh = true;
+    // The long poll asks again itself: the held request is aborted, not left
+    // hanging next to a new one.
+    else if (manager.loop !== null) interruptLoop(manager);
     else if (manager.timer !== null) poll(manager);
   };
 
