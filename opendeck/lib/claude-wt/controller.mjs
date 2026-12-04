@@ -1,4 +1,5 @@
 import { toImageDataUrl } from '../image.mjs';
+import { createLongPress } from './hold.mjs';
 import { keyPicture, slotSvg } from './picture.mjs';
 import { normalizeSettings } from './settings.mjs';
 
@@ -10,9 +11,6 @@ export const POLL_TIMEOUT_MS = 1500;
 export const STALE_AFTER_MS = 9000;
 // A press raises a window, which takes longer than reading a snapshot.
 export const PRESS_TIMEOUT_MS = 10000;
-// Held this long, a slot key opens the "more" menu for its session instead of
-// raising the window. Fires while held, not on release.
-export const LONG_PRESS_MS = 500;
 
 const encoder = new TextEncoder();
 const errorText = (error) => (error instanceof Error ? error.message : String(error));
@@ -72,8 +70,9 @@ export function createSlotController({
   openMore
 }) {
   /**
-   * Visible keys. `hold` is a key held down: its long press timer, or `fired`
-   * once the long press went off, so the release raises nothing.
+   * Visible keys. `hold` belongs to the long press (hold.mjs): held long
+   * enough, a slot key opens the "more" menu for its session and the release
+   * raises nothing.
    *
    * @type {Map<string, { settings: ReturnType<typeof normalizeSettings>, lastPicture: string | null, hold?: { timer: any } | { fired: true } | null }>}
    */
@@ -197,13 +196,8 @@ export function createSlotController({
     return updatePolling();
   };
 
-  /** Forgets a key held down, and its timer. */
-  const releaseHold = (key) => {
-    const hold = key?.hold;
-    if (key) key.hold = null;
-    if (hold && 'timer' in hold) clearTimeoutFn(hold.timer);
-    return hold;
-  };
+  const longPress = createLongPress({ setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn });
+  const releaseHold = longPress.release;
 
   /**
    * keyDown: the slot and the version it shows now are what a long press
@@ -217,16 +211,13 @@ export function createSlotController({
     const { slot, managerUrl } = key.settings;
     if (slotSvg(manager.snapshot, slot) === null) return;
     const { version } = manager.snapshot;
-    const hold = { timer: null };
-    hold.timer = setTimeoutFn(() => longPress(context, key, hold, { slot, managerUrl, version }), LONG_PRESS_MS);
-    key.hold = hold;
+    longPress.arm(key, () => openSlotMore(context, key, { slot, managerUrl, version }));
   };
 
   /** @returns {Promise<void> | undefined} for tests */
-  const longPress = (context, key, hold, { slot, managerUrl, version }) => {
-    // Released, held again, or gone meanwhile.
-    if (key.hold !== hold || keys.get(context) !== key) return;
-    key.hold = { fired: true };
+  const openSlotMore = (context, key, { slot, managerUrl, version }) => {
+    // Gone meanwhile.
+    if (keys.get(context) !== key) return;
     const manager = managerOf(key);
     // Settings changed or the slots changed under the finger: the key may show
     // another session now, so nothing is sent.
