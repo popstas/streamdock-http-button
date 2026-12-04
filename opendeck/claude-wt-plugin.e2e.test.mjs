@@ -45,7 +45,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     received = [];
     manager = { version: 'v1', labels: ['a', 'b'], known: ['v1'], hang: false, statuses: [], presses: [] };
     // `down` is a status for GET; `hang` makes only GET of the answers hang.
-    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, mores: [], long: false, held: [] } });
+    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, slotsOnMore: null, mores: [], long: false, held: [] } });
     // Like windows11-manager by the spec: quoted ETag, 304 without a body, 409
     // for an unknown version, no CORS headers.
     server = createServer((req, res) => {
@@ -73,6 +73,9 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
         // A manager that knows the "more" menu; an older one answers 404 below.
         answers.mores.push(url.search);
         answers.frame = answers.menu;
+        // A newer manager puts the children of the session in the middle row
+        // before it answers.
+        Object.assign(manager, answers.slotsOnMore);
         res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(answers.menu));
       } else if (req.method === 'POST' && answerPress) {
         const version = url.searchParams.get('v');
@@ -334,6 +337,38 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     manager.answers.frame = answerFrame('a2', '2a', '2b');
     await until(() => answerPictures(1).length === 2);
     expect(pictures(1)).toHaveLength(2);
+  }, 20000);
+
+  it('re-reads the slots as soon as the menu opens and closes, not on the next 2 s poll', async () => {
+    await registered();
+    appear(1);
+    appear(2);
+    appearAnswers();
+    emitTo(MORE_ACTION, MORE_CTX, 'willAppear', 1, { managerUrl: managerUrl() });
+    await until(() => pictures(2).length && answerPictures(1).length && picturesOf(MORE_CTX).length);
+
+    manager.answers.menu = { ...answerFrame5('m1', 'terminal'), mode: 'menu' };
+    manager.answers.slotsOnMore = { version: 'kids', labels: ['child1', 'child2'], known: ['v1', 'kids'] };
+    const openedAt = Date.now();
+    ['keyDown', 'keyUp'].forEach((event) => emitTo(MORE_ACTION, MORE_CTX, event, 1));
+    await until(() => pictures(2).at(-1) === svg('child2'));
+    expect(Date.now() - openedAt).toBeLessThan(300);
+    expect(pictures(1).at(-1)).toBe(svg('child1'));
+
+    // A slot of the new row is pressed by its version.
+    emit('keyDown', 1);
+    emit('keyUp', 1);
+    await until(() => manager.presses.length);
+    expect(manager.presses).toEqual([{ slot: 1, version: 'kids', status: 200 }]);
+
+    // The menu closes by itself (a timeout of the manager): the poll of the answers
+    // brings it, and the slots follow at once.
+    Object.assign(manager, { version: 'v3', labels: ['a', 'b'] });
+    manager.answers.frame = answerFrame('a2', '1a');
+    await until(() => answerPictures(1).at(-1) === svg('1a'), 3000);
+    const closedAt = Date.now();
+    await until(() => pictures(2).at(-1) === svg('b'));
+    expect(Date.now() - closedAt).toBeLessThan(300);
   }, 20000);
 
   it('opens the "more" menu from its key and by a long press on a slot, and alerts with an older manager', async () => {

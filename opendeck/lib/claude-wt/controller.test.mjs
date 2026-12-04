@@ -302,6 +302,71 @@ describe('claude-wt slot controller', () => {
     expect(log.mock.calls).toEqual([[`${BASE}: version v2, setImage for slots: 2`]]);
   });
 
+  describe('refresh (the menu of the answer keys opened or closed)', () => {
+    const press = (n) => controller.handle(event('keyUp', n));
+
+    it('polls at once, with If-None-Match, and draws the new row', async () => {
+      await Promise.all([appear(1), appear(2)]);
+      manager.version = 'kids';
+      manager.labels = ['child1', 'child2'];
+      await controller.refresh(BASE);
+      expect(manager.calls.at(-1)).toEqual({ method: 'GET', url: SLOTS_URL, ifNoneMatch: '"v1"' });
+      expect(drawn().slice(-2)).toEqual([
+        [ctx(1), 'child1'],
+        [ctx(2), 'child2']
+      ]);
+    });
+
+    it('costs a 304 when the slots did not change (an older manager)', async () => {
+      await appear(1);
+      const before = sent.length;
+      await controller.refresh(BASE);
+      expect(manager.gets()).toHaveLength(2);
+      expect(sent).toHaveLength(before);
+    });
+
+    it('does not start a poll of its own: the 2 s timer stays the only one', async () => {
+      await appear(1);
+      await controller.refresh(BASE);
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([2000]);
+    });
+
+    it('asks nothing without visible keys of that manager', async () => {
+      await controller.refresh(BASE);
+      await appear(1);
+      controller.handle(event('willDisappear', 1));
+      const gets = manager.gets().length;
+      await controller.refresh(BASE);
+      await controller.refresh('http://other:1');
+      expect(manager.gets()).toHaveLength(gets);
+    });
+
+    it('wins over a poll under way, and a second refresh over the first', async () => {
+      await appear(1);
+      let releaseTick, releaseFirst;
+      manager.fetch.mockImplementationOnce(() => new Promise((resolve) => (releaseTick = resolve)));
+      const slow = tick();
+      manager.fetch.mockImplementationOnce(() => new Promise((resolve) => (releaseFirst = resolve)));
+      const first = controller.refresh(BASE);
+      manager.version = 'v3';
+      manager.labels = ['closed'];
+      await controller.refresh(BASE);
+      releaseFirst(Response.json({ version: 'v2', count: 1, slots: [{ slot: 1, svg: svg('open') }] }));
+      releaseTick(Response.json({ version: 'v1', count: 1, slots: [{ slot: 1, svg: svg('old') }] }));
+      await Promise.all([first, slow]);
+      expect(drawn().at(-1)).toEqual([ctx(1), 'closed']);
+    });
+
+    it('the next press of a slot carries the version of the new row', async () => {
+      await appear(1);
+      manager.version = 'kids 1';
+      manager.labels = ['child'];
+      await controller.refresh(BASE);
+      await press(1);
+      expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/slot/1/press?v=kids%201`]);
+    });
+  });
+
   describe('press (keyUp)', () => {
     const press = (n) => controller.handle(event('keyUp', n));
     const alerts = () => sent.filter((message) => message.event === 'showAlert');
@@ -512,6 +577,38 @@ describe('claude-wt slot controller: long press opens the more menu', () => {
     await holdOut();
     expect(manager.gets().slice(gets)).toEqual([{ method: 'GET', url: SLOTS_URL, ifNoneMatch: undefined }]);
     expect(alerts()).toEqual([]);
+  });
+
+  it('re-reads the slots at once after the menu opened (200), conditionally, before the next 2 s poll', async () => {
+    await Promise.all([appear(1), appear(2)]);
+    manager.version = 'kids';
+    manager.labels = ['child1', 'child2'];
+    down(1);
+    const gets = manager.gets().length;
+    await holdOut();
+    expect(manager.gets().slice(gets)).toEqual([{ method: 'GET', url: SLOTS_URL, ifNoneMatch: '"v1"' }]);
+    const images = sent.filter((message) => message.event === 'setImage');
+    expect(images.slice(-2).map((message) => [message.context, decode(message).match(/<text>(\w+)</)[1]])).toEqual([
+      [ctx(1), 'child1'],
+      [ctx(2), 'child2']
+    ]);
+    // A press of the new row carries its version.
+    await up(1);
+    await up(2);
+    expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/slot/2/press?v=kids`]);
+  });
+
+  it.each([
+    ['no answer', null],
+    ['an older manager', 404],
+    ['a refusal', 500]
+  ])('does not re-read the slots after %s', async (_, status) => {
+    await appear(1);
+    openStatus = status;
+    down(1);
+    const gets = manager.gets().length;
+    await holdOut();
+    expect(manager.gets()).toHaveLength(gets);
   });
 
   it('is not armed on a blank slot or before the first snapshot', async () => {

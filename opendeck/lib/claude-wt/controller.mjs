@@ -231,6 +231,11 @@ export function createSlotController({
       if (status === 409) {
         log(`${manager.url}: long press of slot ${slot} answered 409, re-reading the slots`);
         if (manager.timer !== null) await poll(manager, { unconditional: true });
+      } else if (status === 200 && manager.timer !== null) {
+        // The middle row shows the children of the session now. Also when the
+        // menu was open already for another slot: then the menu state does not
+        // change and onMenuChange of the answers says nothing.
+        await poll(manager);
       }
     })();
   };
@@ -298,11 +303,24 @@ export function createSlotController({
     }
   };
 
+  /**
+   * Polls out of turn, for the menu of the answer keys opening or closing:
+   * the middle row changes with it. An ordinary poll: the ETag cuts off what
+   * did not change, and `seq` drops the poll it overtakes. Nothing without
+   * visible keys of that manager.
+   *
+   * @returns {Promise<void> | undefined} for tests
+   */
+  const refresh = (managerUrl) => {
+    const manager = managers.get(managerUrl);
+    if (manager && manager.timer !== null) return poll(manager);
+  };
+
   const stopAll = () => {
     for (const key of keys.values()) releaseHold(key);
     keys.clear();
     updatePolling();
   };
 
-  return { handle, size: () => keys.size, stopAll };
+  return { handle, refresh, size: () => keys.size, stopAll };
 }

@@ -104,7 +104,7 @@ function fakeManager() {
 }
 
 describe('claude-wt answers controller', () => {
-  let manager, sent, timers, timeouts, clock, log, controller;
+  let manager, sent, timers, timeouts, clock, log, menuChanges, controller;
 
   beforeEach(() => {
     manager = fakeManager();
@@ -113,6 +113,7 @@ describe('claude-wt answers controller', () => {
     timeouts = new Map();
     clock = 1_000_000;
     log = vi.fn();
+    menuChanges = [];
     let nextTimer = 1;
     controller = createAnswersController({
       actionUuid: ANSWER_ACTION_UUID,
@@ -137,7 +138,8 @@ describe('claude-wt answers controller', () => {
       },
       clearTimeout: (id) => timeouts.delete(id),
       now: () => clock,
-      log
+      log,
+      onMenuChange: (managerUrl, open) => menuChanges.push([managerUrl, open])
     });
   });
 
@@ -1458,6 +1460,110 @@ describe('claude-wt answers controller', () => {
       expect(timers.size).toBe(0);
       await pressMore();
       expect(moreCalls()).toEqual([]);
+    });
+
+    describe('onMenuChange (the slots re-read the middle row)', () => {
+      it('is told when the "more" key opens the menu and when a poll closes it', async () => {
+        await Promise.all([appearAll(), appearMore()]);
+        expect(menuChanges).toEqual([]);
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+        await pressMore();
+        expect(menuChanges).toEqual([[BASE, true]]);
+        manager.frame = frame('v2', '1a');
+        await tick();
+        expect(menuChanges).toEqual([
+          [BASE, true],
+          [BASE, false]
+        ]);
+      });
+
+      it('is told when a long press on a slot opens the menu', async () => {
+        await appearAll();
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+        await controller.openMore({ managerUrl: BASE, context: 'slot-ctx', slot: 2, version: 'v1' });
+        expect(menuChanges).toEqual([[BASE, true]]);
+      });
+
+      it('is told when the answer to a press of a menu item closes the menu', async () => {
+        await appearAll();
+        manager.frame = menu('m1', 'terminal');
+        await tick();
+        expect(menuChanges).toEqual([[BASE, true]]);
+        manager.press = () => ({ status: 200, body: frame('v2', '1a') });
+        await press(1);
+        expect(menuChanges).toEqual([
+          [BASE, true],
+          [BASE, false]
+        ]);
+      });
+
+      it('is told when the "more" key closes the menu', async () => {
+        await Promise.all([appearAll(), appearMore()]);
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+        await pressMore();
+        manager.more = () => ({ status: 200, body: frame('v2', '1a') });
+        await pressMore();
+        expect(menuChanges).toEqual([
+          [BASE, true],
+          [BASE, false]
+        ]);
+      });
+
+      it('is not told on 304, on a new version with the menu as it was, nor on menu to menu', async () => {
+        await appearAll();
+        await tick(2);
+        manager.frame = frame('v2', '2a');
+        await tick();
+        expect(menuChanges).toEqual([]);
+        manager.frame = menu('m1', 'terminal');
+        await tick(2);
+        manager.more = () => ({ status: 200, body: menu('m2', 'zed') });
+        await controller.openMore({ managerUrl: BASE, context: 'slot-ctx', slot: 3, version: 'v1' });
+        manager.frame = menu('m3', 'explorer');
+        await tick();
+        expect(menuChanges).toEqual([[BASE, true]]);
+      });
+
+      it('is not told when a silent manager blanks the keys, nor when it answers again with the menu open', async () => {
+        await appearMore();
+        manager.frame = menu('m1', 'terminal');
+        await tick();
+        manager.down = true;
+        await tick(5);
+        expect(moreShown()).toBe('closed');
+        manager.down = false;
+        await tick();
+        expect(moreShown()).toBe('open');
+        expect(menuChanges).toEqual([[BASE, true]]);
+      });
+
+      it('names the manager of the frame', async () => {
+        await Promise.all([appear(1), appear(2, { key: 2, managerUrl: 'http://other:1' })]);
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+        await controller.openMore({ managerUrl: 'http://other:1', context: 'slot-ctx', slot: 1, version: 'v1' });
+        expect(menuChanges).toEqual([['http://other:1', true]]);
+      });
+
+      it('a failing handler is logged and the keys are drawn anyway', async () => {
+        const failing = createAnswersController({
+          actionUuid: ANSWER_ACTION_UUID,
+          moreActionUuid: MORE_ACTION_UUID,
+          send: (message) => sent.push(message),
+          fetch: manager.fetch,
+          setInterval: () => 1,
+          clearInterval: () => {},
+          now: () => clock,
+          log,
+          onMenuChange: () => {
+            throw new Error('boom');
+          }
+        });
+        await failing.handle(event('willAppear', 1, { key: 1 }));
+        manager.more = () => ({ status: 200, body: menu('m1', 'terminal') });
+        expect(await failing.openMore({ managerUrl: BASE, context: 'slot-ctx', slot: 1, version: 'v1' })).toBe(200);
+        expect(shown()[1]).toBe('terminal');
+        expect(log).toHaveBeenCalledWith(`${BASE}: menu change handler failed: boom`);
+      });
     });
 
     describe('openMore (long press on a slot)', () => {

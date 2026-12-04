@@ -95,7 +95,8 @@ export function createAnswersController({
   setTimeout: setTimeoutFn = globalThis.setTimeout,
   clearTimeout: clearTimeoutFn = globalThis.clearTimeout,
   now = Date.now,
-  log = () => {}
+  log = () => {},
+  onMenuChange = () => {}
 }) {
   /**
    * Visible keys. `pushed` is what the key meant when it went down, `hold`
@@ -181,7 +182,18 @@ export function createAnswersController({
    * @returns {(number | 'more')[]} numbers of the redrawn keys
    */
   const accept = (manager, fresh) => {
+    // By the frame alone: the stale mark darkens the "more" key, but the menu
+    // of a silent manager has not closed, and its slots have not changed.
+    const wasOpen = manager.frame?.mode === 'menu';
     if (fresh) Object.assign(manager, fresh);
+    const open = manager.frame?.mode === 'menu';
+    if (open !== wasOpen) {
+      try {
+        onMenuChange(manager.url, open);
+      } catch (error) {
+        log(`${manager.url}: menu change handler failed: ${errorText(error)}`);
+      }
+    }
     if (manager.stale) log(`${manager.url}: answers again, answer keys are back`);
     manager.lastAnswerAt = now();
     manager.lastError = null;
