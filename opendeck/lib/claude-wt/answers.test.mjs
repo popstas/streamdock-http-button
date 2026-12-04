@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createAnswersController } from './answers.mjs';
-import { POLL_INTERVAL_MS } from './controller.mjs';
+import { LONG_POLL_WAIT_MS, createAnswersController } from './answers.mjs';
+import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS } from './controller.mjs';
 import { LONG_PRESS_MS } from './hold.mjs';
 import { ACTION_UUID, ANSWER_ACTION_UUID, MORE_ACTION_UUID } from './ids.mjs';
 import { BLANK_SVG } from './picture.mjs';
@@ -30,13 +30,35 @@ const outcome = (result, reason) => ({ status: 200, body: { result, reason } });
 const settle = async () => {
   for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
 };
-const frameResponse = (body) => Response.json(body, { headers: { etag: `"${body.version}"` } });
+const frameResponse = (body, headers = {}) => Response.json(body, { headers: { etag: `"${body.version}"`, ...headers } });
+/** The sign of a manager that holds `?wait=` requests. */
+const LONG = { 'x-answers-wait': '10000' };
 
-/** windows11-manager as the spec describes it. */
+/**
+ * windows11-manager as the spec describes it. With `long` it is the newer one:
+ * every answer about the keys carries the sign, and a request with `?wait=`
+ * and the current version is held (`held`) until `change` or `expire`.
+ */
 function fakeManager() {
   const manager = {
     frame: frame('v1', '1a', '1b'),
     down: false,
+    long: false,
+    /** Held requests: { url, resolve, reject }. */
+    held: [],
+    /** Requests about the keys under way now, and the most at once. */
+    active: 0,
+    maxActive: 0,
+    /** A new frame: held requests get it at once. */
+    change: (next) => {
+      manager.frame = next;
+      for (const entry of manager.held.splice(0)) entry.resolve(frameResponse(next, LONG));
+    },
+    /** `wait` is over: held requests get 304. */
+    expire: () => {
+      const etag = `"${manager.frame.version}"`;
+      for (const entry of manager.held.splice(0)) entry.resolve(new Response(null, { status: 304, headers: { etag, ...LONG } }));
+    },
     /** Answer to a press: status and body. */
     press: () => ({ status: 200, body: manager.frame }),
     /** Answer to POST /claude-wt/answers/more: status and body. */
@@ -59,8 +81,20 @@ function fakeManager() {
         return answer instanceof Response ? answer : Response.json(answer.body, { status: answer.status });
       }
       const etag = `"${manager.frame.version}"`;
-      if (init.headers?.['If-None-Match'] === etag) return new Response(null, { status: 304, headers: { etag } });
-      return frameResponse(manager.frame);
+      const sign = manager.long ? LONG : {};
+      const same = init.headers?.['If-None-Match'] === etag;
+      if (manager.long && same && url.includes('?wait=')) {
+        return new Promise((resolve, reject) => {
+          const entry = { url, resolve, reject };
+          manager.held.push(entry);
+          init.signal?.addEventListener('abort', () => {
+            manager.held = manager.held.filter((other) => other !== entry);
+            reject(init.signal.reason);
+          });
+        });
+      }
+      if (same) return new Response(null, { status: 304, headers: { etag, ...sign } });
+      return frameResponse(manager.frame, sign);
     }),
     gets: () => manager.calls.filter((call) => call.method === 'GET' && !isResult(call.url)),
     results: () => manager.calls.filter((call) => isResult(call.url)),
@@ -86,7 +120,11 @@ describe('claude-wt answers controller', () => {
       send: (message) => sent.push(message),
       fetch: (url, init = {}) => {
         manager.calls.push({ method: init.method ?? 'GET', url, ifNoneMatch: init.headers?.['If-None-Match'], body: init.body });
-        return manager.fetch(url, init);
+        const keysRequest = (init.method ?? 'GET') === 'GET' && !isResult(url);
+        if (!keysRequest) return manager.fetch(url, init);
+        manager.active++;
+        manager.maxActive = Math.max(manager.maxActive, manager.active);
+        return Promise.resolve(manager.fetch(url, init)).finally(() => manager.active--);
       },
       setInterval: (fn, delay) => {
         timers.set(nextTimer, { fn, delay });
@@ -1455,5 +1493,214 @@ describe('claude-wt answers controller', () => {
         expect(shown()).toEqual({ 1: '1a', 2: 'zed' });
       });
     });
+  });
+
+  describe('long poll (a manager with X-Answers-Wait)', () => {
+    const WAIT_URL = `${ANSWERS_URL}?wait=8000`;
+    /** Lets the loop take its next step. */
+    const step = () => settle();
+
+    beforeEach(() => {
+      manager.long = true;
+    });
+
+    it('waits exactly 8 s, under the stale mark', () => {
+      expect(LONG_POLL_WAIT_MS).toBe(8000);
+    });
+
+    it('asks once without wait, then holds one request with wait=8000 and no interval', async () => {
+      await appearAll();
+      await step();
+      expect(manager.gets().map(({ url, ifNoneMatch }) => [url, ifNoneMatch])).toEqual([
+        [ANSWERS_URL, undefined],
+        [WAIT_URL, '"v1"']
+      ]);
+      expect(manager.held).toHaveLength(1);
+      expect(timers.size).toBe(0);
+      expect(shown()).toEqual({ 1: '1a', 2: '1b', 3: 'blank', 4: 'blank' });
+    });
+
+    it('draws a new frame as soon as it comes and asks again at once', async () => {
+      await appearAll();
+      await step();
+      sent.length = 0;
+      manager.change(frame('v2', '2a'));
+      await step();
+      expect(drawn()).toEqual([
+        [ctx(1), '2a'],
+        [ctx(2), 'blank']
+      ]);
+      expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v2"' });
+      expect(manager.held).toHaveLength(1);
+      expect(log).toHaveBeenCalledWith(`${BASE}: answers version v2, setImage for keys: 1, 2`);
+    });
+
+    it('asks again with the same version after 304, drawing nothing', async () => {
+      await appearAll();
+      await step();
+      sent.length = 0;
+      clock += LONG_POLL_WAIT_MS;
+      manager.expire();
+      await step();
+      expect(sent).toEqual([]);
+      expect(manager.gets().slice(-2).map((call) => call.ifNoneMatch)).toEqual(['"v1"', '"v1"']);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('gives the request 8 s of wait plus the usual 1.5 s', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      await appear(1);
+      await step();
+      expect(timeout.mock.calls).toEqual([[POLL_TIMEOUT_MS], [LONG_POLL_WAIT_MS + POLL_TIMEOUT_MS]]);
+      timeout.mockRestore();
+    });
+
+    it('a 304 that comes back at once is not asked again at once: a pause of 2 s', async () => {
+      await appear(1);
+      await step();
+      const gets = manager.gets().length;
+      manager.expire(); // the clock has not moved: the manager did not wait
+      await step();
+      expect(manager.gets()).toHaveLength(gets);
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+      [...timeouts.values()][0].fn();
+      await step();
+      expect(manager.gets()).toHaveLength(gets + 1);
+    });
+
+    it('after a failure waits 2 s, asks without wait, and goes stale only after 9 s, as before', async () => {
+      await appearAll();
+      await step();
+      manager.down = true;
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await step();
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+      expect(shown()[1]).toBe('1a');
+      for (let i = 0; i < 4; i++) {
+        clock += POLL_INTERVAL_MS;
+        const [[id, { fn }]] = [...timeouts.entries()];
+        timeouts.delete(id);
+        fn();
+        await step();
+      }
+      // 8 s of failures: not stale yet; 10 s: stale.
+      expect(shown()[1]).toBe('1a');
+      clock += POLL_INTERVAL_MS;
+      const [[id, { fn }]] = [...timeouts.entries()];
+      timeouts.delete(id);
+      fn();
+      await step();
+      expect(shown()).toEqual({ 1: 'blank', 2: 'blank', 3: 'blank', 4: 'blank' });
+
+      manager.down = false;
+      const [[next, { fn: retry }]] = [...timeouts.entries()];
+      timeouts.delete(next);
+      retry();
+      await step();
+      // Asked without wait: the keys come back at once, not in 8 s.
+      expect(shown()[1]).toBe('1a');
+      expect(manager.gets().at(-2).url).toBe(ANSWERS_URL);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a press while a request is held: its late answer is dropped, the loop goes on, one request at a time', async () => {
+      await appearAll();
+      await step();
+      manager.press = () => ({ status: 200, body: frame('v2', '2a', '2b') });
+      await press(1);
+      expect(shown()[1]).toBe('2a');
+      // The held request answers with what it knew before the press; the manager shows v2 now.
+      manager.frame = frame('v2', '2a', '2b');
+      manager.held.splice(0).forEach((entry) => entry.resolve(frameResponse(frame('v1', 'old'), LONG)));
+      await step();
+      expect(shown()[1]).toBe('2a');
+      expect(manager.held.length + manager.active).toBeGreaterThan(0);
+      expect(manager.maxActive).toBe(1);
+    });
+
+    it('a rollback aborts the held request and asks at once: never two requests, no error line', async () => {
+      await appearAll();
+      await step();
+      manager.press = () => ({ status: 200, body: { ...frame('v2', '2a'), queued: true } });
+      manager.result = async () => {
+        manager.frame = frame('v3', 'back');
+        return { status: 200, body: { result: 'refused', reason: 'no' } };
+      };
+      const held = manager.held[0];
+      await press(1);
+      await step();
+      expect(manager.held).not.toContain(held);
+      expect(shown()[1]).toBe('back');
+      expect(manager.maxActive).toBe(1);
+      expect(manager.held).toHaveLength(1);
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('stops when the keys are gone: the held request is aborted, no timers, no more requests', async () => {
+      await appear(1);
+      await step();
+      controller.handle(event('willDisappear', 1));
+      await step();
+      expect(manager.held).toHaveLength(0);
+      expect(timers.size).toBe(0);
+      expect(timeouts.size).toBe(0);
+      const gets = manager.gets().length;
+      await step();
+      expect(manager.gets()).toHaveLength(gets);
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('a key that comes back starts one loop, not two', async () => {
+      await appear(1);
+      await step();
+      controller.handle(event('willDisappear', 1));
+      await step();
+      await appear(1);
+      await step();
+      expect(manager.held).toHaveLength(1);
+      expect(manager.maxActive).toBe(1);
+    });
+
+    it('a manager rolled back to the old version (no sign) is polled every 2 s again', async () => {
+      await appear(1);
+      await step();
+      manager.long = false;
+      manager.held.splice(0).forEach((entry) => entry.resolve(frameResponse(frame('v2', 'old'))));
+      await step();
+      expect(shown()[1]).toBe('old');
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+      const gets = manager.gets().length;
+      await tick();
+      expect(manager.gets()).toHaveLength(gets + 1);
+      expect(manager.gets().at(-1).url).toBe(ANSWERS_URL);
+    });
+
+    it('an old manager updated in place (the sign appears) moves to the loop', async () => {
+      manager.long = false;
+      await appear(1);
+      expect(timers.size).toBe(1);
+      manager.long = true;
+      await tick();
+      await step();
+      expect(timers.size).toBe(0);
+      expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v1"' });
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('stopAll aborts the held request', async () => {
+      await appear(1);
+      await step();
+      controller.stopAll();
+      await step();
+      expect(manager.held).toHaveLength(0);
+      expect(timers.size + timeouts.size).toBe(0);
+    });
+  });
+
+  it('an old manager (no sign): one request every 2 s, never with wait', async () => {
+    await appearAll();
+    await tick(3);
+    expect(manager.gets().map((call) => call.url)).toEqual(Array(4).fill(ANSWERS_URL));
+    expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
   });
 });

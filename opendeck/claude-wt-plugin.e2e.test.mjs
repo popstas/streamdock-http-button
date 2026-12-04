@@ -45,7 +45,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     received = [];
     manager = { version: 'v1', labels: ['a', 'b'], known: ['v1'], hang: false, statuses: [], presses: [] };
     // `down` is a status for GET; `hang` makes only GET of the answers hang.
-    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, mores: [] } });
+    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, mores: [], long: false, held: [] } });
     // Like windows11-manager by the spec: quoted ETag, 304 without a body, 409
     // for an unknown version, no CORS headers.
     server = createServer((req, res) => {
@@ -59,8 +59,15 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
         if (answers.hang) return;
         if (answers.down) return res.writeHead(answers.down).end();
         const etag = `"${answers.frame.version}"`;
-        if (req.headers['if-none-match'] === etag) return res.writeHead(304, { etag, 'cache-control': 'no-store' }).end();
-        res.writeHead(200, { etag, 'content-type': 'application/json', 'cache-control': 'no-store' });
+        // A newer manager: the sign on every answer, `?wait=` with the current version is held.
+        const sign = answers.long ? { 'x-answers-wait': '10000' } : {};
+        if (answers.long && url.searchParams.get('wait') && req.headers['if-none-match'] === etag) {
+          answers.held.push(res);
+          res.on('close', () => (answers.held = answers.held.filter((other) => other !== res)));
+          return;
+        }
+        if (req.headers['if-none-match'] === etag) return res.writeHead(304, { etag, 'cache-control': 'no-store', ...sign }).end();
+        res.writeHead(200, { etag, 'content-type': 'application/json', 'cache-control': 'no-store', ...sign });
         res.end(JSON.stringify(answers.frame));
       } else if (req.method === 'POST' && url.pathname === '/claude-wt/answers/more' && answers.menu) {
         // A manager that knows the "more" menu; an older one answers 404 below.
@@ -270,6 +277,42 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     pushAnswer(2);
     await until(() => manager.answers.presses.length === 2);
     expect(manager.answers.presses[1]).toEqual({ key: 2, version: 'a2', status: 200 });
+    expect(received.some((message) => message.event === 'showAlert')).toBe(false);
+  }, 20000);
+
+  it('with a manager that holds the request, a new frame is drawn at once, not on the next 2 s poll', async () => {
+    await registered();
+    manager.answers.long = true;
+    appearAnswers();
+    await until(() => answerPictures(1).length);
+    await until(() => manager.answers.held.length === 1);
+    const gets = manager.answers.gets;
+
+    const frame = answerFrame('a2', 'x');
+    const body = JSON.stringify(frame);
+    manager.answers.frame = frame;
+    const since = Date.now();
+    for (const res of manager.answers.held.splice(0)) {
+      res.writeHead(200, { etag: '"a2"', 'content-type': 'application/json', 'x-answers-wait': '10000' }).end(body);
+    }
+    await until(() => answerPictures(1).length === 2);
+    expect(answerPictures(1)[1]).toBe(svg('x'));
+    expect(Date.now() - since).toBeLessThan(500);
+
+    // The next request is held again: no spinning.
+    await until(() => manager.answers.held.length === 1);
+    await pause(500);
+    expect(manager.answers.gets).toBe(gets + 1);
+
+    // A press while a request is held: the POST does not wait for it, the next keys come from its answer.
+    manager.answers.next = { frame: answerFrame('a3', 'y') };
+    const pressedAt = Date.now();
+    pushAnswer(1);
+    await until(() => manager.answers.presses.length);
+    expect(manager.answers.presses).toEqual([{ key: 1, version: 'a2', status: 200 }]);
+    await until(() => answerPictures(1).length === 3);
+    expect(answerPictures(1)[2]).toBe(svg('y'));
+    expect(Date.now() - pressedAt).toBeLessThan(500);
     expect(received.some((message) => message.event === 'showAlert')).toBe(false);
   }, 20000);
 
