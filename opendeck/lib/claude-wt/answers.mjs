@@ -1,5 +1,6 @@
 import { toImageDataUrl } from '../image.mjs';
 import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS, PRESS_TIMEOUT_MS, STALE_AFTER_MS } from './controller.mjs';
+import { createLongPress } from './hold.mjs';
 import { BLANK_SVG, moreSvg } from './picture.mjs';
 import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings, normalizeMoreSettings } from './settings.mjs';
 
@@ -61,6 +62,11 @@ const isMenuOpen = ({ frame, stale }) => !stale && frame?.mode === 'menu';
  * waiting for a poll. The manager types the answer later, and a separate
  * request in the background brings the result.
  *
+ * Held long enough (hold.mjs, as a slot key), an answer key sends its press
+ * with `hold=1` at once, and the release sends nothing. What a long press
+ * means is the manager's business; an older one ignores the flag and takes it
+ * for a short press.
+ *
  * It serves the "more" keys too (`moreActionUuid`): they share the managers of
  * the answer keys, because the answer to their press is a frame of the answer
  * keys, and their picture follows its `mode`. `openMore` is the same press for
@@ -75,15 +81,20 @@ export function createAnswersController({
   fetch: fetchFn = globalThis.fetch,
   setInterval: setIntervalFn = globalThis.setInterval,
   clearInterval: clearIntervalFn = globalThis.clearInterval,
+  setTimeout: setTimeoutFn = globalThis.setTimeout,
+  clearTimeout: clearTimeoutFn = globalThis.clearTimeout,
   now = Date.now,
   log = () => {}
 }) {
   /**
-   * Visible keys. `pushed` is what the key meant when it went down.
+   * Visible keys. `pushed` is what the key meant when it went down, `hold`
+   * belongs to the long press.
    *
-   * @type {Map<string, { settings: ReturnType<typeof normalizeAnswerSettings>, lastPicture: string | null, pushed?: { picture: string | null, version?: string } | null }>}
+   * @type {Map<string, { settings: ReturnType<typeof normalizeAnswerSettings>, lastPicture: string | null, pushed?: { picture: string | null, version?: string } | null, hold?: { timer: any } | { fired: true } | null }>}
    */
   const keys = new Map();
+
+  const longPress = createLongPress({ setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn });
 
   /** Visible "more" keys. @type {Map<string, { settings: ReturnType<typeof normalizeMoreSettings>, lastPicture: string | null }>} */
   const moreKeys = new Map();
@@ -267,51 +278,60 @@ export function createAnswersController({
    * rejects. Keys come only from a poll: a result may be older than what is
    * shown now.
    *
-   * @param {{ version: string, context: string, key: number, startedAt: number }} press `version` is the one it was sent with
+   * @param {{ version: string, context: string, what: string, startedAt: number }} press `version` is the one it
+   *   was sent with, `what` names the press in the log
    * @returns {Promise<void>}
    */
-  const watchResult = async (manager, { version, context, key, startedAt }) => {
+  const watchResult = async (manager, { version, context, what, startedAt }) => {
     const { result, reason } = await fetchResult(manager, version).catch((error) => ({
       result: 'no result',
       reason: errorText(error)
     }));
     const took = `${now() - startedAt} ms`;
     if (result === 'sent') {
-      log(`${manager.url}: press of key ${key} sent in ${took}`);
+      log(`${manager.url}: ${what} sent in ${took}`);
       return;
     }
-    log(`${manager.url}: press of key ${key} rolled back in ${took}: ${result}${reason ? ` (${reason})` : ''}`);
+    log(`${manager.url}: ${what} rolled back in ${took}: ${result}${reason ? ` (${reason})` : ''}`);
     // Dropped because of an earlier press, and the alert is on the key of that one.
     if (result !== 'dropped' && keys.has(context)) send({ event: 'showAlert', context });
     refresh(manager);
   };
 
-  const press = async (context) => {
+  /**
+   * Sends a press: on keyUp, or for a long press while the key is still held
+   * (`hold`, from the timer). Either way by what the key showed on keyDown.
+   */
+  const press = async (context, { hold = false } = {}) => {
     const pressed = keys.get(context);
     if (!pressed) return;
+    // The long press has done its work, the release sends nothing.
+    if (!hold && longPress.release(pressed)?.fired) return;
     const { pushed } = pressed;
     pressed.pushed = null;
     const { key } = pressed.settings;
+    const what = `${hold ? 'long press' : 'press'} of key ${key}`;
     const manager = managerOf(pressed);
     const { picture, version } = meaning(pressed);
     if (picture === null || isBlank(picture)) return;
     // Pushed on "1a" and released on Enter must not send Enter. The manager
     // does not see keyDown, so its pause after a step does not help here.
     if (!pushed || pushed.picture !== picture || pushed.version !== version) {
-      log(`${manager.url}: press of key ${key} dropped: ${pushed ? 'the key changed while it was held down' : 'no keyDown before it'}`);
+      log(`${manager.url}: ${what} dropped: ${pushed ? 'the key changed while it was held down' : 'no keyDown before it'}`);
       return;
     }
     // Dropped, not queued: by the time of the answer the keys mean something
     // else. Set before any await, on the manager: any of its keys counts.
     if (manager.pressing) {
-      log(`${manager.url}: press of key ${key} dropped: the previous press is not answered yet`);
+      log(`${manager.url}: ${what} dropped: the previous press is not answered yet`);
       return;
     }
     manager.pressing = true;
 
     const startedAt = now();
+    const query = `v=${encodeURIComponent(version)}${hold ? '&hold=1' : ''}`;
     try {
-      const response = await fetchFn(`${manager.url}/claude-wt/answers/${key}/press?v=${encodeURIComponent(version)}`, {
+      const response = await fetchFn(`${manager.url}/claude-wt/answers/${key}/press?${query}`, {
         method: 'POST',
         signal: AbortSignal.timeout(PRESS_TIMEOUT_MS)
       });
@@ -330,21 +350,21 @@ export function createAnswersController({
       const redrawn = accept(manager, { frame, etag: null }).join(', ') || 'none';
       const took = `${now() - startedAt} ms`;
       if (response.status === 200 && body.queued === true) {
-        log(`${manager.url}: press of key ${key} shown in ${took}, setImage for keys: ${redrawn}`);
+        log(`${manager.url}: ${what} shown in ${took}, setImage for keys: ${redrawn}`);
         // Not awaited: the next press must not wait for it.
-        watchResult(manager, { version, context, key, startedAt });
+        watchResult(manager, { version, context, what, startedAt });
         return;
       }
       // Not accepted, or an older manager that has typed it already and knows no results.
       const reason = body.reason ? ` (${body.reason})` : '';
       log(
-        `${manager.url}: press of key ${key} answered ${response.status}${reason}, ` +
+        `${manager.url}: ${what} answered ${response.status}${reason}, ` +
           `setImage for keys: ${redrawn} in ${took}`
       );
       // A 409 without a reason is an outdated or a repeated press: the new keys say it all.
       if (reason || (!response.ok && response.status !== 409)) send({ event: 'showAlert', context });
     } catch (error) {
-      log(`${manager.url}: press of key ${key} failed in ${now() - startedAt} ms: ${errorText(error)}`);
+      log(`${manager.url}: ${what} failed in ${now() - startedAt} ms: ${errorText(error)}`);
       send({ event: 'showAlert', context });
     } finally {
       manager.pressing = false;
@@ -456,15 +476,24 @@ export function createAnswersController({
       case 'didReceiveSettings': {
         const key = keys.get(context);
         if (!key) return;
-        return show(context, { ...key, pushed: null, settings: normalizeAnswerSettings(message.payload?.settings) });
+        // A key held down while its settings change means nothing any more.
+        longPress.release(key);
+        return show(context, { ...key, pushed: null, hold: null, settings: normalizeAnswerSettings(message.payload?.settings) });
       }
       case 'willDisappear':
+        longPress.release(keys.get(context));
         keys.delete(context);
         updatePolling();
         return;
       case 'keyDown': {
         const key = keys.get(context);
-        if (key) key.pushed = meaning(key);
+        if (!key) return;
+        key.pushed = meaning(key);
+        const { picture } = key.pushed;
+        // A blank key or one with nothing known yet sends nothing, held or not.
+        if (picture === null || isBlank(picture)) longPress.release(key);
+        // The key may come back as another one meanwhile (willAppear): then it is not held.
+        else longPress.arm(key, () => (keys.get(context) === key ? press(context, { hold: true }) : undefined));
         return;
       }
       case 'keyUp':
@@ -474,6 +503,7 @@ export function createAnswersController({
   };
 
   const stopAll = () => {
+    for (const key of keys.values()) longPress.release(key);
     keys.clear();
     moreKeys.clear();
     updatePolling();

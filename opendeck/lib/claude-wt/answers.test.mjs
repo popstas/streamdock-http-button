@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAnswersController } from './answers.mjs';
 import { POLL_INTERVAL_MS } from './controller.mjs';
+import { LONG_PRESS_MS } from './hold.mjs';
 import { ACTION_UUID, ANSWER_ACTION_UUID, MORE_ACTION_UUID } from './ids.mjs';
 import { BLANK_SVG } from './picture.mjs';
 
@@ -69,12 +70,13 @@ function fakeManager() {
 }
 
 describe('claude-wt answers controller', () => {
-  let manager, sent, timers, clock, log, controller;
+  let manager, sent, timers, timeouts, clock, log, controller;
 
   beforeEach(() => {
     manager = fakeManager();
     sent = [];
     timers = new Map();
+    timeouts = new Map();
     clock = 1_000_000;
     log = vi.fn();
     let nextTimer = 1;
@@ -91,6 +93,11 @@ describe('claude-wt answers controller', () => {
         return nextTimer++;
       },
       clearInterval: (id) => timers.delete(id),
+      setTimeout: (fn, delay) => {
+        timeouts.set(nextTimer, { fn, delay });
+        return nextTimer++;
+      },
+      clearTimeout: (id) => timeouts.delete(id),
       now: () => clock,
       log
     });
@@ -375,6 +382,124 @@ describe('claude-wt answers controller', () => {
       pushDown(1);
       await controller.handle(event(name, 1, { key: 1 }));
       await release(1);
+      expect(manager.posts()).toEqual([]);
+    });
+  });
+
+  describe('long press (held for LONG_PRESS_MS)', () => {
+    const pressUrl = (key, version, hold = false) => `${ANSWERS_URL}/${key}/press?v=${version}${hold ? '&hold=1' : ''}`;
+    /** The held key's timer goes off, as after LONG_PRESS_MS. */
+    const holdOut = async () => {
+      for (const [id, { fn }] of [...timeouts.entries()]) {
+        timeouts.delete(id);
+        await fn();
+      }
+    };
+
+    it('is sent while the key is held, with hold=1 and the version it showed on keyDown', async () => {
+      await appearAll();
+      manager.press = () => queued('v2', '2a', '2b');
+      pushDown(2);
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([LONG_PRESS_MS]);
+      expect(manager.posts()).toEqual([]);
+      await holdOut();
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(2, 'v1', true)]);
+      // The answer is drawn at once, as after a short press.
+      expect(shown()).toEqual({ 1: '2a', 2: '2b', 3: 'blank', 4: 'blank' });
+      await settle();
+      expect(log).toHaveBeenCalledWith(`${BASE}: long press of key 2 shown in 0 ms, setImage for keys: 1, 2`);
+      expect(log).toHaveBeenCalledWith(`${BASE}: long press of key 2 sent in 0 ms`);
+    });
+
+    it('sends nothing on the release after it', async () => {
+      await appearAll();
+      pushDown(1);
+      await holdOut();
+      await release(1);
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(1, 'v1', true)]);
+      // Quietly: the release is not a press without a keyDown.
+      expect(log.mock.calls.filter(([line]) => line.includes('dropped'))).toEqual([]);
+      // The next one is a press of its own, not a leftover of the long press.
+      await press(1);
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(1, 'v1', true), pressUrl(1, 'v1')]);
+    });
+
+    it('a short press is sent on keyUp as before, without hold, and disarms the timer', async () => {
+      await appearAll();
+      await press(1);
+      expect(timeouts.size).toBe(0);
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(1, 'v1')]);
+    });
+
+    it.each([
+      ['Enter', frame('v2', 'Enter')],
+      ['the same option of another question', frame('v2', '1a', '1b')]
+    ])('is not sent when a poll made the key %s while it was held, nor is the release', async (_name, next) => {
+      await appearAll();
+      pushDown(1);
+      manager.frame = next;
+      await tick();
+      await holdOut();
+      expect(manager.posts()).toEqual([]);
+      expect(log).toHaveBeenCalledWith(`${BASE}: long press of key 1 dropped: the key changed while it was held down`);
+      await release(1);
+      expect(manager.posts()).toEqual([]);
+    });
+
+    it('is dropped while another press of the manager waits for its answer', async () => {
+      await appearAll();
+      const held = holdNext();
+      const first = press(2);
+      pushDown(1);
+      await holdOut();
+      expect(log).toHaveBeenCalledWith(`${BASE}: long press of key 1 dropped: the previous press is not answered yet`);
+      held.resolve(Response.json(frame('v1', '1a', '1b')));
+      await first;
+      await release(1);
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(2, 'v1')]);
+    });
+
+    it('an older manager that ignores hold answers as to a short press, and that is drawn as usual', async () => {
+      await appearAll();
+      // No `queued`: typed already, as by a manager that knows no results.
+      manager.press = () => ({ status: 200, body: frame('v2', 'Enter') });
+      pushDown(1);
+      await holdOut();
+      await release(1);
+      expect(manager.posts().map((call) => call.url)).toEqual([pressUrl(1, 'v1', true)]);
+      expect(shown()[1]).toBe('Enter');
+      expect(manager.results()).toEqual([]);
+      expect(alerts()).toEqual([]);
+    });
+
+    it('is not armed on a blank key or before the first answer of the manager', async () => {
+      const held = holdNext();
+      const pending = appearAll();
+      pushDown(1);
+      expect(timeouts.size).toBe(0);
+      held.resolve(frameResponse(manager.frame));
+      await pending;
+      pushDown(3);
+      expect(timeouts.size).toBe(0);
+    });
+
+    it.each([
+      ['goes away', (n) => controller.handle(event('willDisappear', n))],
+      ['gets new settings', (n) => controller.handle(event('didReceiveSettings', n, { key: n }))],
+      ['is stopped', () => controller.stopAll()]
+    ])('is disarmed when the key %s', async (_name, action) => {
+      await appearAll();
+      pushDown(1);
+      await action(1);
+      expect(timeouts.size).toBe(0);
+      expect(manager.posts()).toEqual([]);
+    });
+
+    it('sends nothing for a key that came back as another one while held', async () => {
+      await appearAll();
+      pushDown(1);
+      await appear(1);
+      await holdOut();
       expect(manager.posts()).toEqual([]);
     });
   });

@@ -242,6 +242,11 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
 - `keyUp` sends `POST /claude-wt/answers/K/press?v=<version>` without a body: what to type is up to the manager. Until it
   is answered (timeout 10 s), other presses on keys of this manager are dropped, with a line in the log. A press on a
   blank key (a picture without `<text`) is dropped too, without a line.
+- Long press (held 500 ms, the same timer as on a slot key): `POST /claude-wt/answers/K/press?v=<version on keyDown>&hold=1`,
+  once, while the key is still held; the release after it sends nothing. What a long press means is up to the manager
+  (e.g. the option and then dictation); the flag goes with any answer key. If the key changed while it was held, nothing
+  is sent, as with a short press. The answer is handled as the answer to a short press. An older manager ignores `hold`
+  and takes it for a short press.
 - The answer to a press carries the new keys, also on `409`. They are drawn at once, and polls started before that are
   dropped, so the previous question does not come back.
 - An accepted press (`200` with `queued: true`) is answered before anything is typed: the next step is shown at once and

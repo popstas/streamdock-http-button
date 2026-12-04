@@ -26,7 +26,7 @@ describe('claude-wt manifest', () => {
   });
 
   it('declares three key actions, the slot first', () => {
-    expect(manifest.Version).toBe('1.2.0');
+    expect(manifest.Version).toBe('1.3.0');
     expect(manifest.Actions).toEqual([SLOT_ACTION, ANSWER_ACTION, MORE_ACTION]);
     expect(SLOT_ACTION.Name).toBe('Claude session slot');
     expect(SLOT_ACTION.UUID).toBe(ACTION_UUID);

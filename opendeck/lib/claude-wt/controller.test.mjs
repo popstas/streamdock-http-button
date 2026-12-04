@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSlotController, LONG_PRESS_MS, POLL_INTERVAL_MS } from './controller.mjs';
+import { createSlotController, POLL_INTERVAL_MS } from './controller.mjs';
+import { LONG_PRESS_MS } from './hold.mjs';
 import { ACTION_UUID } from './ids.mjs';
 
 const BASE = 'http://127.0.0.1:9722';
