@@ -217,6 +217,14 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
   `POST /claude-wt/answers/more?slot=N&v=<version>` to the `managerUrl` of the slot key, and the answer is drawn on the
   answer keys of the same `managerUrl`. `409` (the slots are outdated): they are re-read at once, without an alert. `404`
   (an older manager) and other failures: OpenDeck's alert on the slot key. A short press raises the window as before.
+  After a `200` the slots are re-read at once (see below).
+- While the "more" menu is open, a newer manager shows the children of its session in the middle row instead of the
+  usual slots, as a new version of `/claude-wt/slots`. So the slots do not wait for the 2 s poll: whenever a frame of
+  the answer keys of the same `managerUrl` opens or closes the menu (`mode: 'menu'` appears or goes, whatever did it:
+  the "more" key, a long press, a menu item, the manager's timeout), and after a long press answered `200`, the slots
+  are polled at once, an ordinary poll with `If-None-Match`. The row changes about one request after the frame. An
+  older manager answers `304`, and nothing changes. Only while slot keys of that manager are on screen; the 2 s poll
+  stays as it is.
 - Log: `%LOCALAPPDATA%\opendeck\logs\plugins\pro.popstas.claude-wt.sdPlugin.log`. Every new version is a line with
   the time and the redrawn slots (`version ..., setImage for slots: 2`), which is what the latency is measured by.
 
