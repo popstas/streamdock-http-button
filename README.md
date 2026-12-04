@@ -237,6 +237,17 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
 
 - Their own poll, `GET /claude-wt/answers`, works like the one of the slots and is independent of it: a failure of one
   does not affect the other.
+- Long poll. A newer manager puts `X-Answers-Wait: <ms>` on every answer about the keys (`200` and `304`). Then the
+  plugin holds one request at a time, `GET /claude-wt/answers?wait=8000` with `If-None-Match`: the manager answers as
+  soon as the keys change (`200`) or after 8 s (`304`), the answer is drawn and the next request goes at once. The keys
+  follow the active window in about 0.1 s instead of up to 2 s. 8 s is under the stale mark (about 10 s): a quiet
+  manager answers before the keys could go blank. The request times out after 9.5 s. After a failure: a pause of 2 s,
+  as before, and the next request does not wait, so the keys come back at once; a `304` to a held request that comes
+  back sooner than 1 s also pauses 2 s, so a manager that does not wait cannot make it spin. A rollback (see below)
+  aborts the held request and asks again at once. The first request of every manager never waits.
+- An older manager has no `X-Answers-Wait`: the plugin polls every 2 s, never with `wait`. The sign is read on every
+  answer, so a manager updated or rolled back in place is followed: the plugin moves to the long poll or back. An older
+  plugin never sends `wait`, and a newer manager answers it at once, as before.
 - A press counts only if the key shows the same picture of the same version on `keyDown` and on `keyUp`. Otherwise a
   push that began on `1a` and ended on Enter would send Enter. A dropped press is a line in the log.
 - `keyUp` sends `POST /claude-wt/answers/K/press?v=<version>` without a body: what to type is up to the manager. Until it
