@@ -45,7 +45,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     received = [];
     manager = { version: 'v1', labels: ['a', 'b'], known: ['v1'], hang: false, statuses: [], presses: [] };
     // `down` is a status for GET; `hang` makes only GET of the answers hang.
-    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, slotsOnMore: null, mores: [], long: false, held: [] } });
+    Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, slotsOnMore: null, slotsOnFrame: null, mores: [], long: false, held: [] } });
     // Like windows11-manager by the spec: quoted ETag, 304 without a body, 409
     // for an unknown version, no CORS headers.
     server = createServer((req, res) => {
@@ -67,6 +67,9 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
           return;
         }
         if (req.headers['if-none-match'] === etag) return res.writeHead(304, { etag, 'cache-control': 'no-store', ...sign }).end();
+        // The slots change together with the frame that brings them (the menu closing by itself).
+        Object.assign(manager, answers.slotsOnFrame);
+        answers.slotsOnFrame = null;
         res.writeHead(200, { etag, 'content-type': 'application/json', 'cache-control': 'no-store', ...sign });
         res.end(JSON.stringify(answers.frame));
       } else if (req.method === 'POST' && url.pathname === '/claude-wt/answers/more' && answers.menu) {
@@ -352,7 +355,8 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     const openedAt = Date.now();
     ['keyDown', 'keyUp'].forEach((event) => emitTo(MORE_ACTION, MORE_CTX, event, 1));
     await until(() => pictures(2).at(-1) === svg('child2'));
-    expect(Date.now() - openedAt).toBeLessThan(300);
+    const openTook = Date.now() - openedAt;
+    expect(openTook).toBeLessThan(300);
     expect(pictures(1).at(-1)).toBe(svg('child1'));
 
     // A slot of the new row is pressed by its version.
@@ -362,13 +366,15 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     expect(manager.presses).toEqual([{ slot: 1, version: 'kids', status: 200 }]);
 
     // The menu closes by itself (a timeout of the manager): the poll of the answers
-    // brings it, and the slots follow at once.
-    Object.assign(manager, { version: 'v3', labels: ['a', 'b'] });
+    // brings it, and the slots follow at once. The manager changes them only when
+    // it gives that frame, so the 2 s poll of the slots cannot be the one that wins.
+    manager.answers.slotsOnFrame = { version: 'v3', labels: ['a', 'b'] };
     manager.answers.frame = answerFrame('a2', '1a');
     await until(() => answerPictures(1).at(-1) === svg('1a'), 3000);
     const closedAt = Date.now();
-    await until(() => pictures(2).at(-1) === svg('b'));
-    expect(Date.now() - closedAt).toBeLessThan(300);
+    await until(() => pictures(2).at(-1) === svg('b'), 3000);
+    const closeTook = Date.now() - closedAt;
+    expect(closeTook).toBeLessThan(300);
   }, 20000);
 
   it('opens the "more" menu from its key and by a long press on a slot, and alerts with an older manager', async () => {
