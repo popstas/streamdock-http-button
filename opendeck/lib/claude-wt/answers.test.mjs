@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { LONG_POLL_WAIT_MS, createAnswersController } from './answers.mjs';
-import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS } from './controller.mjs';
+import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS } from './poll.mjs';
 import { LONG_PRESS_MS } from './hold.mjs';
 import { ACTION_UUID, ANSWER_ACTION_UUID, MORE_ACTION_UUID } from './ids.mjs';
 import { BLANK_SVG } from './picture.mjs';

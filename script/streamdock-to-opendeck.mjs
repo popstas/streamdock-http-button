@@ -41,7 +41,7 @@ if (!values.out || positionals.length === 0) {
 const pngSize = (bytes) =>
   bytes.length > 24 && bytes.readUInt32BE(0) === 0x89504e47 ? [bytes.readUInt32BE(16), bytes.readUInt32BE(20)] : null;
 
-const readJson = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^﻿/, ''));
+const readJson = (file) => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
 const imageDirs = Object.fromEntries(values.images.map((entry) => entry.split(/=(.*)/s).slice(0, 2)));
 
 const sources = positionals.map((file) => {
@@ -84,9 +84,12 @@ const json = (value) => JSON.stringify(value, null, 2) + '\n';
 for (const { name, profile, images } of result.profiles) {
   write(join(values.out, 'profiles', device, `${name}.json`), json(profile));
   for (const { from, to, kind } of images) {
-    mkdirSync(dirname(join(values.out, to)), { recursive: true });
-    if (kind === 'square-svg') writeFileSync(join(values.out, to), squareSvg(readFileSync(from)));
-    else copyFileSync(from, join(values.out, to));
+    const dest = join(values.out, to);
+    if (kind === 'square-svg') write(dest, squareSvg(readFileSync(from)));
+    else {
+      mkdirSync(dirname(dest), { recursive: true });
+      copyFileSync(from, dest);
+    }
   }
 }
 write(join(values.out, 'profiles', `${device}.json`), json({ selected_profile: result.selectedProfile }));

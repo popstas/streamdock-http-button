@@ -1,28 +1,16 @@
-import { toImageDataUrl } from '../image.mjs';
 import { createLongPress } from './hold.mjs';
 import { keyPicture, slotSvg } from './picture.mjs';
-import { normalizeSettings } from './settings.mjs';
-
-export const POLL_INTERVAL_MS = 2000;
-// Shorter than the poll interval: a poll is over before the next one starts.
-export const POLL_TIMEOUT_MS = 1500;
-// A bit under 10 s: polls come every 2 s, so an exact 10 s would often be
-// missed by a few milliseconds and the mark would come at 12 s.
-export const STALE_AFTER_MS = 9000;
-// A press raises a window, which takes longer than reading a snapshot.
-export const PRESS_TIMEOUT_MS = 10000;
-
-const encoder = new TextEncoder();
-const errorText = (error) => (error instanceof Error ? error.message : String(error));
-
-/** Reads and drops the body so the connection can be reused. */
-const drain = async (response) => {
-  try {
-    await response.arrayBuffer();
-  } catch {
-    // nothing to do: the status is what matters
-  }
-};
+import {
+  POLL_INTERVAL_MS,
+  POLL_TIMEOUT_MS,
+  PRESS_TIMEOUT_MS,
+  drain,
+  drawSvg,
+  errorText,
+  markAnswered,
+  markFailed
+} from './poll.mjs';
+import { normalizeSlotSettings } from './settings.mjs';
 
 /** @returns {import('./picture.mjs').Snapshot} */
 const parseSnapshot = (body) => {
@@ -74,7 +62,7 @@ export function createSlotController({
    * enough, a slot key opens the "more" menu for its session and the release
    * raises nothing.
    *
-   * @type {Map<string, { settings: ReturnType<typeof normalizeSettings>, lastPicture: string | null, hold?: { timer: any } | { fired: true } | null }>}
+   * @type {Map<string, { settings: ReturnType<typeof normalizeSlotSettings>, lastPicture: string | null, hold?: { timer: any } | { fired: true } | null }>}
    */
   const keys = new Map();
 
@@ -96,22 +84,12 @@ export function createSlotController({
     return manager;
   };
 
-  /**
-   * No change, no setImage: OpenDeck rewrites the profile and re-sends the
-   * picture to the board on every call.
-   *
-   * @returns {number[]} slots that were redrawn
-   */
+  /** @returns {number[]} slots that were redrawn */
   const draw = (manager) => {
     const redrawn = [];
     for (const [context, key] of keys) {
       if (key.settings.managerUrl !== manager.url) continue;
-      const picture = keyPicture(manager, key.settings);
-      if (picture === null || picture === key.lastPicture) continue;
-      key.lastPicture = picture;
-      const image = toImageDataUrl(encoder.encode(picture), 'image/svg+xml');
-      send({ event: 'setImage', context, payload: { image, target: 0 } });
-      redrawn.push(key.settings.slot);
+      if (drawSvg(send, context, key, keyPicture(manager, key.settings))) redrawn.push(key.settings.slot);
     }
     return redrawn;
   };
@@ -144,28 +122,18 @@ export function createSlotController({
 
       const changed = fresh && fresh.snapshot.version !== manager.snapshot?.version;
       if (fresh) Object.assign(manager, fresh);
-      if (manager.stale) log(`${manager.url}: answers again, stale mark off`);
-      manager.lastAnswerAt = now();
-      manager.lastError = null;
-      manager.stale = false;
+      markAnswered(manager, { now, log }, 'answers again, stale mark off');
 
       const redrawn = draw(manager);
       if (changed) log(`${manager.url}: version ${manager.snapshot.version}, setImage for slots: ${redrawn.join(', ') || 'none'}`);
     } catch (error) {
       if (manager.seq !== seq) return;
-      const message = errorText(error);
-      // One line per distinct failure: a dead manager must not fill the log.
-      if (message !== manager.lastError) log(`${manager.url}: poll failed: ${message}`);
-      manager.lastError = message;
-      // Checked only after a failure, never by the clock alone: after the
-      // laptop slept the last answer is hours old and the manager is fine.
-      if (!manager.stale && now() - manager.lastAnswerAt >= STALE_AFTER_MS) {
-        manager.stale = true;
-        log(`${manager.url}: no answer, stale mark on`);
-        draw(manager);
-      }
+      markFailed(manager, error, { now, log, draw }, { failed: 'poll failed', stale: 'no answer, stale mark on' });
     }
   };
+
+  /** Re-reads the slots out of turn, only while the manager is polled. */
+  const pollIfPolled = (manager, options) => (manager?.timer != null ? poll(manager, options) : undefined);
 
   /**
    * Starts polling the managers that have visible keys and stops the rest.
@@ -197,7 +165,6 @@ export function createSlotController({
   };
 
   const longPress = createLongPress({ setTimeout: setTimeoutFn, clearTimeout: clearTimeoutFn });
-  const releaseHold = longPress.release;
 
   /**
    * keyDown: the slot and the version it shows now are what a long press
@@ -206,7 +173,7 @@ export function createSlotController({
   const holdDown = (context) => {
     const key = keys.get(context);
     if (!key || !openMore) return;
-    releaseHold(key);
+    longPress.release(key);
     const manager = managerOf(key);
     const { slot, managerUrl } = key.settings;
     if (slotSvg(manager.snapshot, slot) === null) return;
@@ -230,12 +197,12 @@ export function createSlotController({
       const status = await openMore({ managerUrl, context, slot, version });
       if (status === 409) {
         log(`${manager.url}: long press of slot ${slot} answered 409, re-reading the slots`);
-        if (manager.timer !== null) await poll(manager, { unconditional: true });
-      } else if (status === 200 && manager.timer !== null) {
+        await pollIfPolled(manager, { unconditional: true });
+      } else if (status === 200) {
         // The middle row shows the children of the session now. Also when the
         // menu was open already for another slot: then the menu state does not
         // change and onMenuChange of the answers says nothing.
-        await poll(manager);
+        await pollIfPolled(manager);
       }
     })();
   };
@@ -244,7 +211,7 @@ export function createSlotController({
     const key = keys.get(context);
     if (!key) return;
     // The long press has done its work, the release raises nothing.
-    if (releaseHold(key)?.fired) return;
+    if (longPress.release(key)?.fired) return;
     const { slot } = key.settings;
     const manager = managerOf(key);
     // Without a version the manager would raise whatever is in the slot now,
@@ -261,7 +228,7 @@ export function createSlotController({
       if (response.status === 409) {
         // The manager no longer knows the drawn version and raised nothing.
         log(`${manager.url}: press of slot ${slot} answered 409, re-reading the slots`);
-        if (manager.timer !== null) await poll(manager, { unconditional: true });
+        await pollIfPolled(manager, { unconditional: true });
       } else if (!response.ok && response.status !== 429) {
         // 429 is the manager dropping a repeated press: nothing to flag.
         throw new Error(`answered ${response.status}`);
@@ -282,16 +249,16 @@ export function createSlotController({
 
     switch (event) {
       case 'willAppear':
-        return show(context, { settings: normalizeSettings(message.payload?.settings), lastPicture: null });
+        return show(context, { settings: normalizeSlotSettings(message.payload?.settings), lastPicture: null });
       case 'didReceiveSettings': {
         const key = keys.get(context);
         if (!key) return;
         // A key held down while its settings change means nothing any more.
-        releaseHold(key);
-        return show(context, { ...key, hold: null, settings: normalizeSettings(message.payload?.settings) });
+        longPress.release(key);
+        return show(context, { ...key, hold: null, settings: normalizeSlotSettings(message.payload?.settings) });
       }
       case 'willDisappear':
-        releaseHold(keys.get(context));
+        longPress.release(keys.get(context));
         keys.delete(context);
         updatePolling();
         return;
@@ -311,13 +278,10 @@ export function createSlotController({
    *
    * @returns {Promise<void> | undefined} for tests
    */
-  const refresh = (managerUrl) => {
-    const manager = managers.get(managerUrl);
-    if (manager && manager.timer !== null) return poll(manager);
-  };
+  const refresh = (managerUrl) => pollIfPolled(managers.get(managerUrl));
 
   const stopAll = () => {
-    for (const key of keys.values()) releaseHold(key);
+    for (const key of keys.values()) longPress.release(key);
     keys.clear();
     updatePolling();
   };
