@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createSlotController, POLL_INTERVAL_MS } from './controller.mjs';
+import { createSlotController } from './controller.mjs';
 import { LONG_PRESS_MS } from './hold.mjs';
 import { ACTION_UUID } from './ids.mjs';
+import { POLL_INTERVAL_MS } from './poll.mjs';
 
 const BASE = 'http://127.0.0.1:9722';
 const SLOTS_URL = `${BASE}/claude-wt/slots`;

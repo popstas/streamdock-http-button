@@ -1,7 +1,15 @@
-import { toImageDataUrl } from '../image.mjs';
-import { POLL_INTERVAL_MS, POLL_TIMEOUT_MS, PRESS_TIMEOUT_MS, STALE_AFTER_MS } from './controller.mjs';
 import { createLongPress } from './hold.mjs';
 import { BLANK_SVG, moreSvg } from './picture.mjs';
+import {
+  POLL_INTERVAL_MS,
+  POLL_TIMEOUT_MS,
+  PRESS_TIMEOUT_MS,
+  drain,
+  drawSvg,
+  errorText,
+  markAnswered,
+  markFailed
+} from './poll.mjs';
 import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings, normalizeMoreSettings } from './settings.mjs';
 
 /**
@@ -22,18 +30,6 @@ export const LONG_POLL_WAIT_MS = 8000;
 const WAIT_HEADER = 'x-answers-wait';
 /** A 304 to a held request sooner than this means the manager did not wait: pause, do not spin. */
 const QUICK_ANSWER_MS = 1000;
-
-const encoder = new TextEncoder();
-const errorText = (error) => (error instanceof Error ? error.message : String(error));
-
-/** Reads and drops the body so the connection can be reused. */
-const drain = async (response) => {
-  try {
-    await response.arrayBuffer();
-  } catch {
-    // nothing to do: the status is what matters
-  }
-};
 
 /**
  * The answer is taken whole or not at all: a half of it could leave a letter
@@ -148,15 +144,6 @@ export function createAnswersController({
   };
   const managerOf = (key) => managerAt(key.settings.managerUrl);
 
-  /** Sends the picture if the key does not show it already. */
-  const drawKey = (context, key, picture) => {
-    if (picture === null || picture === key.lastPicture) return false;
-    key.lastPicture = picture;
-    const image = toImageDataUrl(encoder.encode(picture), 'image/svg+xml');
-    send({ event: 'setImage', context, payload: { image, target: 0 } });
-    return true;
-  };
-
   /**
    * No change, no setImage, for the same reason as on slots.
    *
@@ -166,11 +153,11 @@ export function createAnswersController({
     const redrawn = [];
     for (const [context, key] of keys) {
       if (key.settings.managerUrl !== manager.url) continue;
-      if (drawKey(context, key, keyPicture(manager, key.settings))) redrawn.push(key.settings.key);
+      if (drawSvg(send, context, key, keyPicture(manager, key.settings))) redrawn.push(key.settings.key);
     }
     for (const [context, key] of moreKeys) {
       if (key.settings.managerUrl !== manager.url) continue;
-      if (drawKey(context, key, moreSvg(isMenuOpen(manager)))) redrawn.push('more');
+      if (drawSvg(send, context, key, moreSvg(isMenuOpen(manager)))) redrawn.push('more');
     }
     return redrawn;
   };
@@ -194,11 +181,20 @@ export function createAnswersController({
         log(`${manager.url}: menu change handler failed: ${errorText(error)}`);
       }
     }
-    if (manager.stale) log(`${manager.url}: answers again, answer keys are back`);
-    manager.lastAnswerAt = now();
-    manager.lastError = null;
-    manager.stale = false;
+    markAnswered(manager, { now, log }, 'answers again, answer keys are back');
     return draw(manager);
+  };
+
+  /**
+   * A frame from the answer to a press, drawn at once. Polls started before
+   * this moment, during the press too, may know less than this answer: they
+   * are dropped, and their ETag goes with them.
+   *
+   * @returns {string} numbers of the redrawn keys, for the log
+   */
+  const acceptPressed = (manager, frame) => {
+    manager.seq++;
+    return accept(manager, { frame, etag: null }).join(', ') || 'none';
   };
 
   /**
@@ -254,16 +250,7 @@ export function createAnswersController({
       return fresh ? 'long' : 'unchanged';
     } catch (error) {
       if (manager.seq !== seq) return 'dropped';
-      const message = errorText(error);
-      // One line per distinct failure: a dead manager must not fill the log.
-      if (message !== manager.lastError) log(`${manager.url}: answers poll failed: ${message}`);
-      manager.lastError = message;
-      // Only after a failure, never by the clock alone, as on slots.
-      if (!manager.stale && now() - manager.lastAnswerAt >= STALE_AFTER_MS) {
-        manager.stale = true;
-        log(`${manager.url}: no answer, answer keys are blank`);
-        draw(manager);
-      }
+      markFailed(manager, error, { now, log, draw }, { failed: 'answers poll failed', stale: 'no answer, answer keys are blank' });
       return 'error';
     }
   };
@@ -303,23 +290,23 @@ export function createAnswersController({
     let wait = LONG_POLL_WAIT_MS;
     while (manager.loop === token) {
       const startedAt = now();
-      const waited = wait;
       const outcome = await poll(manager, wait);
       if (manager.loop !== token) return;
       manager.abort = null;
-      wait = LONG_POLL_WAIT_MS;
       if (outcome === 'short') {
         manager.loop = null;
-        manager.timer = setIntervalFn(() => pollEvery(manager), POLL_INTERVAL_MS);
+        startTimer(manager);
         return;
       }
-      if (outcome === 'error') {
-        wait = 0;
-        await pauseLoop(manager, POLL_INTERVAL_MS);
-      } else if (outcome === 'unchanged' && waited && now() - startedAt < QUICK_ANSWER_MS) {
-        await pauseLoop(manager, POLL_INTERVAL_MS);
-      }
+      const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
+      wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      if (outcome === 'error' || quick) await pauseLoop(manager, POLL_INTERVAL_MS);
     }
+  };
+
+  /** The poll every 2 s: an older manager, or a newer one before its first answer. */
+  const startTimer = (manager) => {
+    manager.timer = setIntervalFn(() => pollEvery(manager), POLL_INTERVAL_MS);
   };
 
   const startLoop = (manager) => {
@@ -362,7 +349,7 @@ export function createAnswersController({
       if (used.has(manager) && !isPolled(manager)) {
         // The silence while nobody asked does not count.
         manager.lastAnswerAt = now();
-        manager.timer = setIntervalFn(() => pollEvery(manager), POLL_INTERVAL_MS);
+        startTimer(manager);
         started.push(pollEvery(manager));
       } else if (!used.has(manager) && isPolled(manager)) {
         stopPolling(manager);
@@ -395,6 +382,30 @@ export function createAnswersController({
     // hanging next to a new one.
     else if (manager.loop !== null) interruptLoop(manager);
     else if (manager.timer !== null) poll(manager);
+  };
+
+  /**
+   * Dropped, not queued: by the time of the answer the keys mean something
+   * else. Taken before any await, on the manager: any of its keys counts.
+   *
+   * @returns {boolean} false when the previous press is not answered yet
+   */
+  const lockPress = (manager, what) => {
+    if (manager.pressing) {
+      log(`${manager.url}: ${what} dropped: the previous press is not answered yet`);
+      return false;
+    }
+    manager.pressing = true;
+    return true;
+  };
+
+  /** The press is answered: the poll owed meanwhile goes now. */
+  const unlockPress = (manager) => {
+    manager.pressing = false;
+    if (manager.refresh) {
+      manager.refresh = false;
+      refresh(manager);
+    }
   };
 
   /** Answers when the press is typed or given up. Throws when that stays unknown. */
@@ -459,13 +470,7 @@ export function createAnswersController({
       log(`${manager.url}: ${what} dropped: ${pushed ? 'the key changed while it was held down' : 'no keyDown before it'}`);
       return;
     }
-    // Dropped, not queued: by the time of the answer the keys mean something
-    // else. Set before any await, on the manager: any of its keys counts.
-    if (manager.pressing) {
-      log(`${manager.url}: ${what} dropped: the previous press is not answered yet`);
-      return;
-    }
-    manager.pressing = true;
+    if (!lockPress(manager, what)) return;
 
     const startedAt = now();
     const query = `v=${encodeURIComponent(version)}${hold ? '&hold=1' : ''}`;
@@ -482,11 +487,8 @@ export function createAnswersController({
       } catch (error) {
         throw new Error(`answered ${response.status}: ${errorText(error)}`);
       }
-      // Polls started before this moment, during the press too, may know less
-      // than this answer. They are dropped, and their ETag goes with them. If a
-      // rollback came after this answer was made, a result brings another poll.
-      manager.seq++;
-      const redrawn = accept(manager, { frame, etag: null }).join(', ') || 'none';
+      // If a rollback came after this answer was made, a result brings another poll.
+      const redrawn = acceptPressed(manager, frame);
       const took = `${now() - startedAt} ms`;
       if (response.status === 200 && body.queued === true) {
         log(`${manager.url}: ${what} shown in ${took}, setImage for keys: ${redrawn}`);
@@ -506,11 +508,7 @@ export function createAnswersController({
       log(`${manager.url}: ${what} failed in ${now() - startedAt} ms: ${errorText(error)}`);
       send({ event: 'showAlert', context });
     } finally {
-      manager.pressing = false;
-      if (manager.refresh) {
-        manager.refresh = false;
-        refresh(manager);
-      }
+      unlockPress(manager);
     }
   };
 
@@ -529,11 +527,7 @@ export function createAnswersController({
     const what = slot === undefined ? 'more' : `more for slot ${slot}`;
     // The menu is a toggle, and an answer press that lands on a menu item
     // would do something else than its key showed.
-    if (manager.pressing) {
-      log(`${manager.url}: ${what} dropped: the previous press is not answered yet`);
-      return null;
-    }
-    manager.pressing = true;
+    if (!lockPress(manager, what)) return null;
 
     const query = slot === undefined ? '' : `?slot=${slot}&v=${encodeURIComponent(version ?? '')}`;
     const startedAt = now();
@@ -557,9 +551,7 @@ export function createAnswersController({
         return response.status;
       }
       const frame = parseFrame(await response.json());
-      // As after a press: polls started before may know less than this answer.
-      manager.seq++;
-      const redrawn = accept(manager, { frame, etag: null }).join(', ') || 'none';
+      const redrawn = acceptPressed(manager, frame);
       log(`${manager.url}: ${what} shown in ${took}, menu ${frame.mode === 'menu' ? 'open' : 'closed'}, setImage for keys: ${redrawn}`);
       return 200;
     } catch (error) {
@@ -567,11 +559,7 @@ export function createAnswersController({
       send({ event: 'showAlert', context });
       return null;
     } finally {
-      manager.pressing = false;
-      if (manager.refresh) {
-        manager.refresh = false;
-        refresh(manager);
-      }
+      unlockPress(manager);
     }
   };
 
