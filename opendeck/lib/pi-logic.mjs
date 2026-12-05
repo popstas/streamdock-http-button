@@ -1,4 +1,4 @@
-import { DEFAULT_UPDATE_INTERVAL, MIN_UPDATE_INTERVAL } from './settings.mjs';
+import { DEFAULT_UPDATE_INTERVAL, normalizeSettings } from './settings.mjs';
 
 /**
  * The 5th argument of connectElgatoStreamDeckSocket is a JSON string:
@@ -31,15 +31,7 @@ export function parseActionInfo(actionInfo) {
  * @param {{ imageUrl: string, actionUrl: string, title: string, updateInterval: string }} form
  */
 export function settingsFromForm(previous, form) {
-  const interval = Number(form.updateInterval);
-  return {
-    ...previous,
-    imageUrl: form.imageUrl.trim(),
-    actionUrl: form.actionUrl.trim(),
-    title: form.title,
-    updateInterval:
-      Number.isFinite(interval) && interval > 0 ? Math.max(MIN_UPDATE_INTERVAL, Math.round(interval)) : DEFAULT_UPDATE_INTERVAL
-  };
+  return { ...previous, ...normalizeSettings(form) };
 }
 
 /** @param {Record<string, unknown>} settings */

@@ -11,7 +11,7 @@ import {
   ANSWER_KEYS,
   normalizeAnswerSettings,
   normalizeMoreSettings,
-  normalizeSettings as normalizeSlotSettings
+  normalizeSlotSettings
 } from './lib/claude-wt/settings.mjs';
 import { PLUGIN_DIR } from './lib/ids.mjs';
 import { DEFAULT_UPDATE_INTERVAL, normalizeSettings } from './lib/settings.mjs';

@@ -10,7 +10,7 @@ import {
   markAnswered,
   markFailed
 } from './poll.mjs';
-import { normalizeSettings } from './settings.mjs';
+import { normalizeSlotSettings } from './settings.mjs';
 
 /** @returns {import('./picture.mjs').Snapshot} */
 const parseSnapshot = (body) => {
@@ -62,7 +62,7 @@ export function createSlotController({
    * enough, a slot key opens the "more" menu for its session and the release
    * raises nothing.
    *
-   * @type {Map<string, { settings: ReturnType<typeof normalizeSettings>, lastPicture: string | null, hold?: { timer: any } | { fired: true } | null }>}
+   * @type {Map<string, { settings: ReturnType<typeof normalizeSlotSettings>, lastPicture: string | null, hold?: { timer: any } | { fired: true } | null }>}
    */
   const keys = new Map();
 
@@ -249,13 +249,13 @@ export function createSlotController({
 
     switch (event) {
       case 'willAppear':
-        return show(context, { settings: normalizeSettings(message.payload?.settings), lastPicture: null });
+        return show(context, { settings: normalizeSlotSettings(message.payload?.settings), lastPicture: null });
       case 'didReceiveSettings': {
         const key = keys.get(context);
         if (!key) return;
         // A key held down while its settings change means nothing any more.
         longPress.release(key);
-        return show(context, { ...key, hold: null, settings: normalizeSettings(message.payload?.settings) });
+        return show(context, { ...key, hold: null, settings: normalizeSlotSettings(message.payload?.settings) });
       }
       case 'willDisappear':
         longPress.release(keys.get(context));

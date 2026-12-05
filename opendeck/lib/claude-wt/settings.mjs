@@ -18,7 +18,7 @@ const normalizeManagerUrl = (raw) => (typeof raw === 'string' ? raw.trim().repla
  * @param {unknown} raw
  * @returns {{ slot: number, managerUrl: string }}
  */
-export function normalizeSettings(raw) {
+export function normalizeSlotSettings(raw) {
   const source = asObject(raw);
   const slot = Number(source.slot);
   return {
