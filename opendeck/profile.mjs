@@ -25,6 +25,20 @@ export const KEY_COUNT = COLUMNS * ROWS;
 /** Position of a key: index = row * 6 + column. */
 export const position = (row, column) => row * COLUMNS + column;
 
+/** A key index on the board, 0..17. */
+export const isKeyPosition = (value) => Number.isInteger(value) && value >= 0 && value < KEY_COUNT;
+
+/**
+ * A copy of the keys of a profile to put new keys into, all 18 positions.
+ * E.g. profiles/<device>.json only names the selected profile: that is an error.
+ */
+const keysToEdit = (profile) => {
+  if (!Array.isArray(profile?.keys)) throw new Error('not an OpenDeck profile: it has no list of keys');
+  const keys = [...profile.keys];
+  while (keys.length < KEY_COUNT) keys.push(null);
+  return keys;
+};
+
 /** Path inside a plugin folder as OpenDeck stores it: relative to its config dir, slashes. */
 const pluginPath = (pluginDir, file) => `plugins/${pluginDir}/${file}`;
 
@@ -82,9 +96,7 @@ export function diskState(pluginDir, iconPath, manifestState = {}, override = {}
  * @param {{ image?: string, text?: string }} [args.state] per-key image file name and title
  */
 export function buildActionInstance({ position: keyPosition, pluginDir, pluginManifest, actionUuid, settings = {}, state = {} }) {
-  if (!Number.isInteger(keyPosition) || keyPosition < 0 || keyPosition >= KEY_COUNT) {
-    throw new Error(`key position out of range: ${keyPosition}`);
-  }
+  if (!isKeyPosition(keyPosition)) throw new Error(`key position out of range: ${keyPosition}`);
   const action = pluginManifest.Actions?.find((candidate) => candidate.UUID === actionUuid);
   if (!action) throw new Error(`plugin ${pluginDir} has no action ${actionUuid}`);
 
@@ -120,16 +132,29 @@ export function buildActionInstance({ position: keyPosition, pluginDir, pluginMa
  *
  * @param {number} keyPosition 0..17, see {@link position}
  * @param {Record<string, unknown>} settings action settings (normalised here)
+ * @param {{ image?: string, text?: string }} [state]
  */
-export function buildKey(keyPosition, settings) {
+export function buildKey(keyPosition, settings, state) {
   return buildActionInstance({
     position: keyPosition,
     pluginDir: PLUGIN_DIR,
     pluginManifest: buildManifest(),
     actionUuid: IMAGE_BUTTON_ACTION.UUID,
-    settings: normalizeSettings(settings)
+    settings: normalizeSettings(settings),
+    state
   });
 }
+
+/** A key of the claude-wt plugin; `settings` are normalised by the caller. */
+const claudeWtKey = (keyPosition, action, settings, state) =>
+  buildActionInstance({
+    position: keyPosition,
+    pluginDir: CLAUDE_WT_DIR,
+    pluginManifest: buildClaudeWtManifest(),
+    actionUuid: action.UUID,
+    settings,
+    state
+  });
 
 /**
  * "Claude session slot" key of the claude-wt plugin.
@@ -139,14 +164,7 @@ export function buildKey(keyPosition, settings) {
  * @param {{ image?: string, text?: string }} [state]
  */
 export function buildSlotKey(keyPosition, settings, state) {
-  return buildActionInstance({
-    position: keyPosition,
-    pluginDir: CLAUDE_WT_DIR,
-    pluginManifest: buildClaudeWtManifest(),
-    actionUuid: SLOT_ACTION.UUID,
-    settings: normalizeSlotSettings(settings),
-    state
-  });
+  return claudeWtKey(keyPosition, SLOT_ACTION, normalizeSlotSettings(settings), state);
 }
 
 /**
@@ -191,13 +209,7 @@ export function migrateSlotKeys(profile) {
  * @param {{ key: number, managerUrl?: string }} settings
  */
 export function buildAnswerKey(keyPosition, settings) {
-  return buildActionInstance({
-    position: keyPosition,
-    pluginDir: CLAUDE_WT_DIR,
-    pluginManifest: buildClaudeWtManifest(),
-    actionUuid: ANSWER_ACTION.UUID,
-    settings: normalizeAnswerSettings(settings)
-  });
+  return claudeWtKey(keyPosition, ANSWER_ACTION, normalizeAnswerSettings(settings));
 }
 
 /** The top row. */
@@ -215,18 +227,14 @@ export const DEFAULT_ANSWER_POSITIONS = [0, 1, 2, 3, 4];
  * @returns {{ profile: T, added: { position: number, key: number }[] }}
  */
 export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
-  const valid = positions.every((p) => Number.isInteger(p) && p >= 0 && p < KEY_COUNT);
-  if (!valid || positions.length !== ANSWER_KEYS.length || new Set(positions).size !== positions.length) {
+  if (!positions.every(isKeyPosition) || positions.length !== ANSWER_KEYS.length || new Set(positions).size !== positions.length) {
     throw new Error(
       `answer keys ${ANSWER_KEYS[0]}-${ANSWER_KEYS.at(-1)} need ${ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, ` +
         `one per key in this order, got ${positions.length}: ${positions.join(', ')}`
     );
   }
 
-  // E.g. profiles/<device>.json, which only names the selected profile.
-  if (!Array.isArray(profile?.keys)) throw new Error('not an OpenDeck profile: it has no list of keys');
-
-  const keys = [...profile.keys];
+  const keys = keysToEdit(profile);
   const added = [];
   positions.forEach((keyPosition, i) => {
     const key = ANSWER_KEYS[i];
@@ -238,7 +246,6 @@ export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
   });
   if (added.length === 0) return { profile, added };
 
-  while (keys.length < KEY_COUNT) keys.push(null);
   for (const { position: keyPosition, key } of added) keys[keyPosition] = buildAnswerKey(keyPosition, { key });
   return { profile: { ...profile, keys }, added };
 }
@@ -250,13 +257,7 @@ export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
  * @param {{ managerUrl?: string }} [settings]
  */
 export function buildMoreKey(keyPosition, settings = {}) {
-  return buildActionInstance({
-    position: keyPosition,
-    pluginDir: CLAUDE_WT_DIR,
-    pluginManifest: buildClaudeWtManifest(),
-    actionUuid: MORE_ACTION.UUID,
-    settings: normalizeMoreSettings(settings)
-  });
+  return claudeWtKey(keyPosition, MORE_ACTION, normalizeMoreSettings(settings));
 }
 
 /** What a key is, for messages: its action and settings. */
@@ -274,19 +275,17 @@ const describeKey = (key) => `${key.action?.uuid ?? 'unknown action'} ${JSON.str
  * @returns {{ profile: T, added: boolean, replaced: string | null }}
  */
 export function putMoreKey(profile, keyPosition, { replace = false } = {}) {
-  if (!Number.isInteger(keyPosition) || keyPosition < 0 || keyPosition >= KEY_COUNT) {
+  if (!isKeyPosition(keyPosition)) {
     throw new Error(`the "more" key needs a position 0..${KEY_COUNT - 1}, got: ${keyPosition}`);
   }
-  if (!Array.isArray(profile?.keys)) throw new Error('not an OpenDeck profile: it has no list of keys');
+  const keys = keysToEdit(profile);
 
-  const current = profile.keys[keyPosition];
+  const current = keys[keyPosition];
   if (current?.action?.uuid === MORE_ACTION.UUID) return { profile, added: false, replaced: null };
   if (current && !replace) {
     throw new Error(`position ${keyPosition} is occupied by ${describeKey(current)}, pass --replace to put the "more" key there`);
   }
 
-  const keys = [...profile.keys];
-  while (keys.length < KEY_COUNT) keys.push(null);
   keys[keyPosition] = buildMoreKey(keyPosition);
   return { profile: { ...profile, keys }, added: true, replaced: current ? describeKey(current) : null };
 }

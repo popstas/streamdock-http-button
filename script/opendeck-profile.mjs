@@ -22,7 +22,15 @@
 // screens; 5, 11 and 17 are the sixth column.
 import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { addAnswerKeys, buildProfile, KEY_COUNT, migrateSlotKeys, putMoreKey, slotSettings } from '../opendeck/profile.mjs';
+import {
+  addAnswerKeys,
+  buildProfile,
+  isKeyPosition,
+  KEY_COUNT,
+  migrateSlotKeys,
+  putMoreKey,
+  slotSettings
+} from '../opendeck/profile.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -58,6 +66,21 @@ const isSameFile = (a, b) => {
   return x.dev === y.dev && x.ino === y.ino;
 };
 
+/** Applies `edit` to the --base profile and writes the result; a refusal ends the script with code 1. */
+const editBase = (edit) => {
+  try {
+    const result = edit(readProfile(values.base));
+    if (values.out && existsSync(values.out) && isSameFile(values.out, values.base)) {
+      usage('--out is the same file as --base, choose another one');
+    }
+    output(result.profile);
+    return result;
+  } catch (error) {
+    console.error(error.message);
+    process.exit(1);
+  }
+};
+
 // Without this check a forgotten --add-answers would put imageButton slots on the keys.
 if (values['answer-positions'] && !values['add-answers']) usage('--answer-positions needs --add-answers');
 
@@ -69,17 +92,7 @@ if (values['add-more']) {
   if (values.positions) usage('--positions is for imageButton slots, the "more" key takes --more-position');
   if (!values['more-position']?.trim()) usage('--add-more needs --more-position <0..17>');
 
-  let result;
-  try {
-    result = putMoreKey(readProfile(values.base), Number(values['more-position']), { replace: values.replace });
-    if (values.out && existsSync(values.out) && isSameFile(values.out, values.base)) {
-      usage('--out is the same file as --base, choose another one');
-    }
-    output(result.profile);
-  } catch (error) {
-    console.error(error.message);
-    process.exit(1);
-  }
+  const result = editBase((profile) => putMoreKey(profile, Number(values['more-position']), { replace: values.replace }));
   const at = values['more-position'].trim();
   console.error(
     !result.added
@@ -95,28 +108,14 @@ if (values['add-more']) {
 
   // Number('') is 0, so an empty item would silently become position 0.
   const positions = values['answer-positions']?.split(',').map((item) => (item.trim() ? Number(item) : NaN));
-  let added;
-  try {
-    const result = addAnswerKeys(readProfile(values.base), positions);
-    if (values.out && existsSync(values.out) && isSameFile(values.out, values.base)) {
-      usage('--out is the same file as --base, choose another one');
-    }
-    output(result.profile);
-    added = result.added;
-  } catch (error) {
-    console.error(error.message);
-    process.exit(1);
-  }
+  const { added } = editBase((profile) => addAnswerKeys(profile, positions));
   console.error(
     added.length
       ? `added ${added.length} answer keys: ${added.map(({ position, key }) => `${position} -> key ${key}`).join(', ')}`
       : 'the answer keys are already there, the profile is the same'
   );
 } else if (values['migrate-slots']) {
-  if (!values.base) {
-    console.error('--migrate-slots needs --base <profile.json>');
-    process.exit(2);
-  }
+  if (!values.base) usage('--migrate-slots needs --base <profile.json>');
   const { profile, migrated } = migrateSlotKeys(readProfile(values.base));
   if (migrated.length === 0) {
     console.error('no imageButton keys with a claude-wt slot found, nothing written');
@@ -127,10 +126,7 @@ if (values['add-more']) {
   console.error(`moved ${migrated.length} keys: ${migrated.map(({ position, slot }) => `${position} -> slot ${slot}`).join(', ')}`);
 } else {
   const positions = (values.positions ?? '0,1,2,3,4').split(',').map((value) => Number(value.trim()));
-  if (positions.some((p) => !Number.isInteger(p) || p < 0 || p >= KEY_COUNT)) {
-    console.error(`--positions must be integers 0..${KEY_COUNT - 1}, got: ${values.positions}`);
-    process.exit(2);
-  }
+  if (!positions.every(isKeyPosition)) usage(`--positions must be integers 0..${KEY_COUNT - 1}, got: ${values.positions}`);
 
   const keys = Object.fromEntries(
     positions.map((position, i) => [

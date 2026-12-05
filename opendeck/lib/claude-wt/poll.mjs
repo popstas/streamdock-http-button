@@ -1,6 +1,9 @@
 // What the slot and the answer controllers share: the timing of the polls, the
 // stale rule and drawing a picture on a key.
+import { errorText } from '../http.mjs';
 import { toImageDataUrl } from '../image.mjs';
+
+export { drain, errorText } from '../http.mjs';
 
 export const POLL_INTERVAL_MS = 2000;
 // Shorter than the poll interval: a poll is over before the next one starts.
@@ -12,17 +15,6 @@ export const STALE_AFTER_MS = 9000;
 export const PRESS_TIMEOUT_MS = 10000;
 
 const encoder = new TextEncoder();
-
-export const errorText = (error) => (error instanceof Error ? error.message : String(error));
-
-/** Reads and drops the body so the connection can be reused. */
-export const drain = async (response) => {
-  try {
-    await response.arrayBuffer();
-  } catch {
-    // nothing to do: the status is what matters
-  }
-};
 
 /**
  * Sends the picture if the key does not show it already: OpenDeck rewrites the

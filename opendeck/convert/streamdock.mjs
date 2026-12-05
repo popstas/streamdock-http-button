@@ -3,10 +3,9 @@
 // Pure logic: manifests and a list of available image files go in, profile
 // objects, copy instructions for images and a "not carried over" list come out.
 // script/streamdock-to-opendeck.mjs does the file work around it.
-import { PLUGIN_DIR } from '../lib/ids.mjs';
 import { normalizeSettings } from '../lib/settings.mjs';
-import { buildManifest, IMAGE_BUTTON_ACTION } from '../manifest.mjs';
-import { buildActionInstance, buildSlotKey, COLUMNS, KEY_COUNT, slotKeySettings } from '../profile.mjs';
+import { IMAGE_BUTTON_ACTION } from '../manifest.mjs';
+import { buildActionInstance, buildKey, buildSlotKey, COLUMNS, KEY_COUNT, position, slotKeySettings } from '../profile.mjs';
 import { hotkeyStep, hotkeyToRon, keyClickRon } from './hotkey.mjs';
 
 export const STARTERPACK_DIR = 'com.amansprojects.starterpack.sdPlugin';
@@ -18,7 +17,7 @@ export function positionFromKey(key) {
   if (!Number.isInteger(column) || !Number.isInteger(row) || column < 0 || column >= COLUMNS || row < 0) {
     throw new Error(`unreadable key position: ${key}`);
   }
-  const index = row * COLUMNS + column;
+  const index = position(row, column);
   if (index >= KEY_COUNT) throw new Error(`key position out of the 6x3 grid: ${key}`);
   return index;
 }
@@ -49,6 +48,9 @@ const NOT_CARRIED = [
   [/^com\.hotspot\.streamdock\.device\.devsleep$/, 'devsleep: в OpenDeck это settings.sleep_timeout_minutes, не клавиша']
 ];
 
+/** Settings of a starter pack action that does something on keyDown only. */
+const onKeyDown = (down) => ({ down, up: '', anticlockwise: '', clockwise: '' });
+
 /** `start` opens a file, folder or program like a double click; "" is the window title it would otherwise eat. */
 const openCommand = (path) => `start "" "${/^[a-z][a-z0-9+.-]*:\/\//i.test(path) ? path : path.replace(/\//g, '\\')}"`;
 
@@ -63,7 +65,6 @@ const openCommand = (path) => `start "" "${/^[a-z][a-z0-9+.-]*:\/\//i.test(path)
  */
 export function convertProfiles({ sources, starterpackManifest, device, multimediaMap = {} }) {
   const names = profileNames(sources.map((source) => source.manifest));
-  const imageButtonManifest = buildManifest();
   const skipped = [];
   const notes = [];
   const profiles = [];
@@ -74,121 +75,116 @@ export function convertProfiles({ sources, starterpackManifest, device, multimed
     const images = [];
     const imageSet = new Set(imageFiles);
 
-    const skip = (key, action, reason) =>
-      skipped.push({ profile: profileName, key, index: positionFromKey(key), uuid: action.UUID, name: action.Name ?? '', reason });
-    const note = (key, text) => notes.push({ profile: profileName, key, text });
-
-    /** Custom icon of a StreamDock key -> file in the key's OpenDeck image folder. */
-    const stateFor = (index, action, key) => {
-      const state = {};
-      const title = action.States?.[0]?.Title;
-      if (typeof title === 'string' && title.trim()) state.text = title.trim();
-      const file = action.States?.[0]?.Image;
-      if (file && imageSet.has(file)) {
-        // OpenDeck draws every picture onto a square canvas and stretches it. A StreamDock icon
-        // of another shape (a wide logo) is therefore wrapped into a square SVG that keeps its proportions.
-        const [width, height] = imageSizes[file] ?? [];
-        const square = width && height && width !== height;
-        const extension = square ? '.svg' : file.slice(file.lastIndexOf('.'));
-        state.image = `0${extension}`;
-        images.push({
-          from: imagesFrom ? `${imagesFrom}/${file}` : file,
-          to: `images/${device}/${profileName}/Keypad.${index}.0/0${extension}`,
-          kind: square ? 'square-svg' : 'copy'
-        });
-        if (square) note(key, `картинка ${width}x${height} вписана в квадрат (иначе OpenDeck её растянет)`);
-      } else if (file && /\.(png|jpe?g|gif|svg)$/i.test(file) && !file.includes('/')) {
-        note(key, `картинка ${file} не найдена в папке Images профиля, оставлена иконка действия`);
-      }
-      return state;
-    };
-
-    const starter = (index, uuid, settings, action, key) =>
-      buildActionInstance({
-        position: index,
-        pluginDir: STARTERPACK_DIR,
-        pluginManifest: starterpackManifest,
-        actionUuid: `${STARTERPACK}.${uuid}`,
-        settings,
-        state: stateFor(index, action, key)
-      });
-
     for (const [key, action] of Object.entries(manifest.Actions ?? {})) {
       const index = positionFromKey(key);
       const uuid = action.UUID ?? '';
       const settings = action.Settings ?? {};
 
+      const skip = (reason) =>
+        skipped.push({ profile: profileName, key, index, uuid: action.UUID, name: action.Name ?? '', reason });
+      const note = (text) => notes.push({ profile: profileName, key, text });
+
+      /**
+       * Title and custom icon of the StreamDock key -> file in the key's OpenDeck image folder.
+       * Without `image` only the title is carried over.
+       */
+      const stateFor = ({ image = true } = {}) => {
+        const state = {};
+        const title = action.States?.[0]?.Title;
+        if (typeof title === 'string' && title.trim()) state.text = title.trim();
+        const file = image ? action.States?.[0]?.Image : undefined;
+        if (file && imageSet.has(file)) {
+          // OpenDeck draws every picture onto a square canvas and stretches it. A StreamDock icon
+          // of another shape (a wide logo) is therefore wrapped into a square SVG that keeps its proportions.
+          const [width, height] = imageSizes[file] ?? [];
+          const square = width && height && width !== height;
+          const extension = square ? '.svg' : file.slice(file.lastIndexOf('.'));
+          state.image = `0${extension}`;
+          images.push({
+            from: imagesFrom ? `${imagesFrom}/${file}` : file,
+            to: `images/${device}/${profileName}/Keypad.${index}.0/0${extension}`,
+            kind: square ? 'square-svg' : 'copy'
+          });
+          if (square) note(`картинка ${width}x${height} вписана в квадрат (иначе OpenDeck её растянет)`);
+        } else if (file && /\.(png|jpe?g|gif|svg)$/i.test(file) && !file.includes('/')) {
+          note(`картинка ${file} не найдена в папке Images профиля, оставлена иконка действия`);
+        }
+        return state;
+      };
+
+      /** The key as an action of the starter pack. */
+      const starter = (starterUuid, starterSettings) =>
+        buildActionInstance({
+          position: index,
+          pluginDir: STARTERPACK_DIR,
+          pluginManifest: starterpackManifest,
+          actionUuid: `${STARTERPACK}.${starterUuid}`,
+          settings: starterSettings,
+          state: stateFor()
+        });
+
       if (uuid === IMAGE_BUTTON_ACTION.UUID) {
         const mapped = normalizeSettings({ ...settings, title: String(settings.title ?? '').trim() });
-        const state = stateFor(index, { ...action, States: [{ ...action.States?.[0], Image: undefined }] }, key);
+        const state = stateFor({ image: false });
         const slot = slotKeySettings(mapped);
         // imageName only named the picture cache file of the StreamDock build.
-        keys[index] = slot
-          ? buildSlotKey(index, slot, state)
-          : buildActionInstance({
-              position: index,
-              pluginDir: PLUGIN_DIR,
-              pluginManifest: imageButtonManifest,
-              actionUuid: uuid,
-              settings: mapped,
-              state
-            });
+        keys[index] = slot ? buildSlotKey(index, slot, state) : buildKey(index, mapped, state);
         if (action.Controller === 'Information') {
-          note(key, `инфо-экран (col ${key.split(',')[0]}) стал обычной клавишей ${index}; картинка там меньше (82x82 вместо 95x95)`);
+          note(`инфо-экран (col ${key.split(',')[0]}) стал обычной клавишей ${index}; картинка там меньше (82x82 вместо 95x95)`);
         } else if (index % COLUMNS === COLUMNS - 1) {
-          note(key, `клавиша ${index} в шестой колонке: картинка там меньше (82x82 вместо 95x95)`);
+          note(`клавиша ${index} в шестой колонке: картинка там меньше (82x82 вместо 95x95)`);
         }
       } else if (uuid === 'com.hotspot.streamdock.system.website') {
         const url = String(settings.path ?? '').trim();
         if (!url) {
-          skip(key, action, 'пустой адрес');
+          skip('пустой адрес');
           continue;
         }
-        if (settings.openInBrowser === false) note(key, 'openInBrowser=false не поддерживается, адрес откроется в браузере по умолчанию');
-        if (settings.browser) note(key, `выбранный браузер «${settings.browser}» не переносится, открывается браузер по умолчанию`);
-        keys[index] = starter(index, 'openurl', { down: url, up: '', anticlockwise: '', clockwise: '' }, action, key);
+        if (settings.openInBrowser === false) note('openInBrowser=false не поддерживается, адрес откроется в браузере по умолчанию');
+        if (settings.browser) note(`выбранный браузер «${settings.browser}» не переносится, открывается браузер по умолчанию`);
+        keys[index] = starter('openurl', onKeyDown(url));
       } else if (uuid === 'com.hotspot.streamdock.system.hotkey') {
         const result = hotkeyToRon(hotkeyStep(settings));
         if ('skip' in result) {
-          skip(key, action, result.skip);
+          skip(result.skip);
           continue;
         }
-        keys[index] = starter(index, 'inputsimulation', { down: result.ron, up: '', anticlockwise: '', clockwise: '' }, action, key);
+        keys[index] = starter('inputsimulation', onKeyDown(result.ron));
       } else if (uuid === 'com.hotspot.streamdock.system.open') {
         const path = String(settings.path ?? '').trim();
         if (!path) {
-          skip(key, action, 'пустой путь');
+          skip('пустой путь');
           continue;
         }
-        keys[index] = starter(index, 'runcommand', { down: openCommand(path), up: '', rotate: '', file: '', show: false }, action, key);
+        keys[index] = starter('runcommand', { down: openCommand(path), up: '', rotate: '', file: '', show: false });
       } else if (uuid === 'com.hotspot.streamdock.system.multimedia') {
         const mediaKey = multimediaMap[settings.actionIdx ?? 0];
         if (!mediaKey) {
-          skip(key, action, `Multimedia actionIdx=${settings.actionIdx ?? 0}: соответствие клавише неизвестно (передай --multimedia-map)`);
+          skip(`Multimedia actionIdx=${settings.actionIdx ?? 0}: соответствие клавише неизвестно (передай --multimedia-map)`);
           continue;
         }
-        keys[index] = starter(index, 'inputsimulation', { down: keyClickRon(mediaKey), up: '', anticlockwise: '', clockwise: '' }, action, key);
+        keys[index] = starter('inputsimulation', onKeyDown(keyClickRon(mediaKey)));
       } else if (uuid === 'com.hotspot.streamdock.profile.rotate') {
         const target = String(settings.ProfileUUID ?? '').replace(/\.sdProfile$/, '');
         if (!target) {
-          skip(key, action, 'Scene Shift без ProfileUUID — «следующая страница» своего профиля; страницы в OpenDeck нет');
+          skip('Scene Shift без ProfileUUID — «следующая страница» своего профиля; страницы в OpenDeck нет');
           continue;
         }
         const name = names[target];
         if (!name) {
-          skip(key, action, `Scene Shift на профиль ${target}, которого нет среди переданных манифестов`);
+          skip(`Scene Shift на профиль ${target}, которого нет среди переданных манифестов`);
           continue;
         }
-        keys[index] = starter(index, 'switchprofile', { profile: name }, action, key);
+        keys[index] = starter('switchprofile', { profile: name });
       } else if (uuid === 'com.hotspot.streamdock.device.brightness') {
         // {} on the PC is the "brighter" key (its default picture is keybrightness_increase),
         // {actionIdx: 1} the "dimmer" one. Inferred from the shipped profiles, the step size is a guess.
         const decrease = settings.actionIdx === 1;
-        keys[index] = starter(index, 'devicebrightness', { action: decrease ? 'decrease' : 'increase', value: 10 }, action, key);
-        note(key, `Brightness ${decrease ? 'actionIdx=1 -> decrease' : '{} -> increase'}, шаг 10: сопоставление выведено из профилей-образцов`);
+        keys[index] = starter('devicebrightness', { action: decrease ? 'decrease' : 'increase', value: 10 });
+        note(`Brightness ${decrease ? 'actionIdx=1 -> decrease' : '{} -> increase'}, шаг 10: сопоставление выведено из профилей-образцов`);
       } else {
         const known = NOT_CARRIED.find(([pattern]) => pattern.test(uuid));
-        skip(key, action, known ? known[1] : 'нет соответствия в OpenDeck');
+        skip(known ? known[1] : 'нет соответствия в OpenDeck');
       }
     }
 

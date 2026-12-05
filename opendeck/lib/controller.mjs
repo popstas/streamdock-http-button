@@ -1,16 +1,8 @@
+import { drain, errorText } from './http.mjs';
 import { toImageDataUrl } from './image.mjs';
 import { isHttpUrl, normalizeSettings } from './settings.mjs';
 
 const REQUEST_TIMEOUT_MS = 10000;
-
-/** Reads and drops the body so the connection can be reused. */
-const drain = async (response) => {
-  try {
-    await response.arrayBuffer?.();
-  } catch {
-    // nothing to do: the status is what matters
-  }
-};
 
 /**
  * One controller serves every imageButton key of the plugin: each key is a
@@ -83,10 +75,10 @@ export function createImageButtonController({
         throw new Error(`image URL answered ${response.status}`);
       }
       const bytes = new Uint8Array(await response.arrayBuffer());
-      const image = toImageDataUrl(bytes, response.headers?.get?.('content-type'));
-
+      // Gone or overtaken: not even encoded.
       const current = keys.get(context);
       if (!current || current.seq !== seq) return;
+      const image = toImageDataUrl(bytes, response.headers?.get?.('content-type'));
       current.lastError = null;
       // No change, no setImage: OpenDeck rewrites the profile and re-sends
       // the picture to the board on every call.
@@ -96,7 +88,7 @@ export function createImageButtonController({
     } catch (error) {
       const current = keys.get(context);
       if (!current || current.seq !== seq) return;
-      const message = error instanceof Error ? error.message : String(error);
+      const message = errorText(error);
       // One line per distinct failure: a dead server must not fill the log
       // every few seconds.
       if (message !== current.lastError) log(`[${context}] image refresh failed: ${message}`);
@@ -111,30 +103,37 @@ export function createImageButtonController({
     key.timer = setIntervalFn(() => refresh(context), key.settings.updateInterval);
   };
 
+  const alert = (context, message) => {
+    log(`[${context}] ${message}`);
+    send({ event: 'showAlert', context });
+  };
+
+  /** POSTs to the action URL of the key, if it has one. */
+  const sendAction = async (context, actionUrl) => {
+    if (!actionUrl) return;
+    if (!isHttpUrl(actionUrl)) return alert(context, 'actionUrl is not an http(s) URL');
+    try {
+      const response = await fetchFn(actionUrl, { method: 'POST', signal: signal() });
+      await drain(response);
+      // 429 is the server dropping a repeated press: nothing to flag.
+      if (!response.ok && response.status !== 429) alert(context, `action URL answered ${response.status}`);
+    } catch (error) {
+      alert(context, `action request failed: ${errorText(error)}`);
+    }
+  };
+
   const press = async (context) => {
     const key = keys.get(context);
     if (!key) return;
-    const { actionUrl } = key.settings;
-    if (actionUrl) {
-      if (!isHttpUrl(actionUrl)) {
-        log(`[${context}] actionUrl is not an http(s) URL`);
-        send({ event: 'showAlert', context });
-      } else {
-        try {
-          const response = await fetchFn(actionUrl, { method: 'POST', signal: signal() });
-          await drain(response);
-          // 429 is the server dropping a repeated press: nothing to flag.
-          if (!response.ok && response.status !== 429) {
-            log(`[${context}] action URL answered ${response.status}`);
-            send({ event: 'showAlert', context });
-          }
-        } catch (error) {
-          log(`[${context}] action request failed: ${error instanceof Error ? error.message : error}`);
-          send({ event: 'showAlert', context });
-        }
-      }
-    }
+    await sendAction(context, key.settings.actionUrl);
     await refresh(context);
+  };
+
+  /** Settings are new: title, timer and picture follow them. */
+  const reconfigure = (context) => {
+    applyTitle(context);
+    startTimer(context);
+    return refresh(context);
   };
 
   const appear = (context, rawSettings) => {
@@ -147,9 +146,7 @@ export function createImageButtonController({
       lastError: null,
       seq: 0
     });
-    applyTitle(context);
-    startTimer(context);
-    return refresh(context);
+    return reconfigure(context);
   };
 
   /**
@@ -169,9 +166,7 @@ export function createImageButtonController({
         const key = keys.get(context);
         if (!key) return appear(context, message.payload?.settings);
         key.settings = normalizeSettings(message.payload?.settings);
-        applyTitle(context);
-        startTimer(context);
-        return refresh(context);
+        return reconfigure(context);
       }
       case 'keyUp':
         return press(context);
