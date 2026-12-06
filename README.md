@@ -366,6 +366,13 @@ Rollback: quit OpenDeck, put the backup back, start it.
 `--reload` restarts only the chosen plugin. Whether it also picks up a plugin folder OpenDeck has not seen
 before is not checked, so the first install below goes with a restart of OpenDeck.
 
+The script takes the `claude-wt deploy` claim of the target `nb:streamdock-http-button` (ccfzf ADR 0002; both plugins
+share one claim, `--no-build` takes it too, `--dry-run` does not) before the first tar/scp/ssh. If another live session
+holds the target, the script stops and names the holder: wait until it merges and returns the board to master. A branch
+stays on nb until it is merged; then deploy master from the main checkout, which releases the claim. The build carries
+`deploy-stamp.json` (commit, branch, dirty) into the plugin folder; before the merge run
+`claude-wt deploy check --target nb:streamdock-http-button --branch <branch>` to compare nb with the branch.
+
 Order for moving the slot keys of "Windows Controller" from `imageButton`:
 
 1. Deploy the windows11-manager that serves `/claude-wt/slots`; check it on the machine:

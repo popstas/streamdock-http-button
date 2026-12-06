@@ -179,6 +179,7 @@ streamdock-http-button/
   называет, что заменила. Порядок: остановить OpenDeck → бэкап → правка → запуск (подробно — в README).
 - `script/streamdock-to-opendeck.mjs` + `opendeck/convert/` — конвертер профилей StreamDock → OpenDeck (маппинг действий, список «не перенесено»); порядок применения — в README.
 - Выкатка на nb: `data/scripts/deploy-opendeck.sh` (вне git; `--plugin httpbutton|claude-wt`, по умолчанию httpbutton; `--reload` перезапускает плагин, `--restart` — OpenDeck).
+  Выкатка берёт захват цели `nb:streamdock-http-button` (`claude-wt deploy`, ccfzf ADR 0002; оба плагина под одним захватом, `--no-build` тоже): держит другая сессия — отказ с её именем до ssh/scp; `--dry-run` захват не берёт. Ветку держат до мержа, потом выкатка master из основной копии и `claude-wt deploy release`. В папку плагина едет `deploy-stamp.json` (commit, ветка, dirty), по нему `claude-wt deploy check --target nb:streamdock-http-button --branch <b>` сверяет nb перед мержем.
 
 ### Формат MD файла
 
