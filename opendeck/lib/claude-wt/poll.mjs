@@ -13,6 +13,15 @@ export const POLL_TIMEOUT_MS = 1500;
 export const STALE_AFTER_MS = 9000;
 // A press raises a window, which takes longer than reading a snapshot.
 export const PRESS_TIMEOUT_MS = 10000;
+/**
+ * How long a newer manager holds a request (`?wait=`), for the answer keys and
+ * the slots alike: exactly 8 s, under the stale mark (STALE_AFTER_MS, 9 s), so
+ * a quiet manager answers 304 before the keys could go blank (Stas's decision
+ * of 04.12).
+ */
+export const LONG_POLL_WAIT_MS = 8000;
+/** A 304 to a held request sooner than this means the manager did not wait: pause, do not spin. */
+export const QUICK_ANSWER_MS = 1000;
 
 const encoder = new TextEncoder();
 

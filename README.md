@@ -205,6 +205,13 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
 - One poll per manager address (normally one for the whole plugin): `GET /claude-wt/slots` every 2 s with
   `If-None-Match`, timeout 1.5 s, only while at least one key is on screen. `setImage` goes only to keys whose
   picture changed. A key that comes back (profile switch) is drawn from memory.
+- Long poll (since 1.6.0), the same as the [answer keys'](#claude-wt-plugin) one: a newer manager puts
+  `X-Slots-Wait: <ms>` on every answer about the slots (`200` and `304`). Then the plugin holds one request at a time,
+  `GET /claude-wt/slots?wait=8000` with `If-None-Match`, and asks again as soon as the answer is drawn. The request
+  times out after 9.5 s; after a failure, or a `304` to a held request sooner than 1 s, a pause of 2 s and the next
+  request does not wait. The first request never waits. Out-of-turn re-reads (a `409`, the menu, a long press) abort
+  the held request and ask at once; after a `409` without `If-None-Match`. Without the sign: every 2 s, as before; the
+  sign is read on every answer. An older plugin never sends `wait` and gets the same answers as before.
 - `keyUp` sends `POST /claude-wt/slot/N/press?v=<version of the last received poll>`. `409` (the manager no longer
   knows that version, nothing was raised): the slots are re-read at once, the press is never repeated. `429`: ignored. Other failures show
   OpenDeck's alert. Without a known version nothing is sent.
@@ -223,8 +230,8 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
   the answer keys of the same `managerUrl` opens or closes the menu (`mode: 'menu'` appears or goes, whatever did it:
   the "more" key, a long press, a menu item, the manager's timeout), and after a long press answered `200`, the slots
   are polled at once, an ordinary poll with `If-None-Match`. The row changes about one request after the frame. An
-  older manager answers `304`, and nothing changes. Only while slot keys of that manager are on screen; the 2 s poll
-  stays as it is.
+  older manager answers `304`, and nothing changes. Only while slot keys of that manager are on screen. With the long
+  poll the manager answers the held request itself when the menu changes the row; the re-read only costs a request.
 - Log: `%LOCALAPPDATA%\opendeck\logs\plugins\pro.popstas.claude-wt.sdPlugin.log`. Every new version is a line with
   the time and the redrawn slots (`version ..., setImage for slots: 2`), which is what the latency is measured by.
 

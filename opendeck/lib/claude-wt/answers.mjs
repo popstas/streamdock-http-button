@@ -1,9 +1,11 @@
 import { createLongPress } from './hold.mjs';
 import { BLANK_SVG, moreSvg } from './picture.mjs';
 import {
+  LONG_POLL_WAIT_MS,
   POLL_INTERVAL_MS,
   POLL_TIMEOUT_MS,
   PRESS_TIMEOUT_MS,
+  QUICK_ANSWER_MS,
   drain,
   drawSvg,
   errorText,
@@ -20,16 +22,9 @@ import { ANSWER_KEYS, REQUIRED_ANSWER_KEYS, normalizeAnswerSettings, normalizeMo
 /** What may become of an accepted press. */
 const RESULTS = ['sent', 'refused', 'unclear', 'dropped'];
 
-/**
- * How long a newer manager holds a request for the keys (`?wait=`): exactly
- * 8 s, under the stale mark (STALE_AFTER_MS, 9 s), so a quiet manager answers
- * 304 before the keys could go blank (Stas's decision of 04.12).
- */
-export const LONG_POLL_WAIT_MS = 8000;
+export { LONG_POLL_WAIT_MS };
 /** The sign of a manager that can hold the request: any answer about the keys carries it. */
 const WAIT_HEADER = 'x-answers-wait';
-/** A 304 to a held request sooner than this means the manager did not wait: pause, do not spin. */
-const QUICK_ANSWER_MS = 1000;
 
 /**
  * The answer is taken whole or not at all: a half of it could leave a letter
