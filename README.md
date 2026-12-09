@@ -210,8 +210,8 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
   `GET /claude-wt/slots?wait=8000` with `If-None-Match`, and asks again as soon as the answer is drawn. The request
   times out after 9.5 s. After a failure: a pause of 2 s, and the next request does not wait; a `304` to a held
   request sooner than 1 s (or a `200` with the same version to `If-None-Match`) also pauses 2 s, then asks with `wait` again. The first request never waits. Out-of-turn
-  re-reads (a `409`, the menu, a long press) abort the request under way and ask at once, with `wait` (a cut retry after a
-  failure without it): the manager holds it again if nothing changed; after a `409` without `If-None-Match`, so it answers at once. An answer with the
+  re-reads (a `409`, the menu, a long press) abort the request under way and ask at once, with `wait` (after a failure, in its
+  pause or its retry, without it): the manager holds it again if nothing changed; after a `409` without `If-None-Match`, so it answers at once. An answer with the
   sign but without an `ETag` cannot be held and goes back to every 2 s. Without the sign: every 2 s, as before; the
   sign is read on every answer. An older plugin never sends `wait` and gets the same answers as before.
 - `keyUp` sends `POST /claude-wt/slot/N/press?v=<version of the last received poll>`. `409` (the manager no longer
