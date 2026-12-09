@@ -1821,6 +1821,33 @@ describe('claude-wt answers controller', () => {
       expect(manager.held).toHaveLength(1);
     });
 
+    it('a rollback that cuts the retry after a failure asks again without wait: the keys come back at once', async () => {
+      await appear(1);
+      await step();
+      const gate = deferred();
+      manager.press = () => ({ status: 200, body: { ...frame('v2', '2a'), queued: true } });
+      manager.result = async () => {
+        await gate.promise;
+        return outcome('refused', 'no');
+      };
+      manager.frame = frame('v2', '2a');
+      await press(1);
+      manager.expire(); // the request held before the press: dropped
+      await step();
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await step();
+      const retry = hangNext();
+      [...timeouts.values()][0].fn();
+      await step();
+      expect(retry.url).toBe(ANSWERS_URL);
+      const gets = manager.gets().length;
+      gate.resolve();
+      await step();
+      expect(retry.signal.aborted).toBe(true);
+      // Then a 304 at once, and the loop holds the next one as usual.
+      expect(manager.gets().slice(gets).map((call) => call.url)).toEqual([ANSWERS_URL, WAIT_URL]);
+    });
+
     it('a 200 with the sign but without an ETag does not spin: back to every 2 s', async () => {
       manager.fetch.mockImplementation(async () => {
         // A cap, so that a spinning loop fails the test instead of hanging it.

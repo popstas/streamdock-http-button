@@ -263,9 +263,9 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
   as before, and the next request does not wait, so the keys come back at once; a `304` to a held request that comes
   back sooner than 1 s (or such a `200` with the version the plugin already has) also pauses 2 s, so a manager that
   does not wait cannot make it spin; the unconditional answer after a press is not counted. A rollback (see below)
-  aborts the request under way, the retry without `wait` too, and asks again at once; with every 2 s the newer request
-  cuts the older one, so there is one per manager. An answer with the sign but without an `ETag` cannot be held and
-  goes back to every 2 s. The first request of every manager never waits.
+  aborts the request under way, the retry without `wait` too, and asks again at once (a cut retry again without
+  `wait`); with every 2 s the newer request cuts the older one, so there is one per manager. A `200` with the sign but
+  without an `ETag` cannot be held and goes back to every 2 s. The first request of every manager never waits.
 - An older manager has no `X-Answers-Wait`: the plugin polls every 2 s, never with `wait`. The sign is read on every
   answer, so a manager updated or rolled back in place is followed: the plugin moves to the long poll or back. An older
   plugin never sends `wait`, and a newer manager answers it at once, as before.

@@ -305,13 +305,11 @@ export function createAnswersController({
         if (manager.seq !== seq) pollEvery(manager);
         return;
       }
-      // A refresh came after the answer but before this step: ask at once, no pause.
-      if (manager.seq !== seq) {
-        wait = LONG_POLL_WAIT_MS;
-        continue;
-      }
       const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
-      wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      // A dropped request keeps its `wait`: a retry after a failure cut short is still not held.
+      if (outcome !== 'dropped') wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      // A refresh came after the answer but before this step: ask at once, no pause.
+      if (manager.seq !== seq) continue;
       if (outcome === 'error' || quick) await pauseLoop(manager, POLL_INTERVAL_MS);
     }
   };
