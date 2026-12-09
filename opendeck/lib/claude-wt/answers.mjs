@@ -235,7 +235,8 @@ export function createAnswersController({
    * meanwhile or polling stopped.
    *
    * @returns {Promise<'long' | 'short' | 'unchanged' | 'error' | 'dropped'>} `long`/`short` — an answer from a
-   *   manager with or without the sign; `unchanged` — a 304 from one with the sign
+   *   manager with or without the sign (`short` too when it has no ETag: such a request cannot be held);
+   *   `unchanged` — a 304 from one with the sign, or a 200 with the known version to `If-None-Match`
    */
   const poll = async (manager, wait = 0) => {
     const seq = ++manager.seq;
@@ -293,13 +294,21 @@ export function createAnswersController({
     let wait = LONG_POLL_WAIT_MS;
     while (manager.loop === token) {
       const startedAt = now();
+      const seq = manager.seq + 1;
       const outcome = await poll(manager, wait);
       if (manager.loop !== token) return;
       manager.abort = null;
       if (outcome === 'short') {
         manager.loop = null;
         startTimer(manager);
+        // A refresh that came meanwhile is not left to the next tick.
+        if (manager.seq !== seq) pollEvery(manager);
         return;
+      }
+      // A refresh came after the answer but before this step: ask at once, no pause.
+      if (manager.seq !== seq) {
+        wait = LONG_POLL_WAIT_MS;
+        continue;
       }
       const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
       wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;

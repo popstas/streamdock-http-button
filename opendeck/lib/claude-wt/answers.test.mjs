@@ -1873,6 +1873,43 @@ describe('claude-wt answers controller', () => {
       expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v2"' });
     });
 
+    // A rollback k microtasks behind the answer of the poll: whatever k, it is never lost to the pause.
+    // Negative k: the poll answers -k microtasks after the result is released.
+    const offsets = Array.from({ length: 21 }, (_, i) => i - 10);
+    it.each([
+      ...offsets.map((k) => ['a quick 304', k]),
+      ...offsets.map((k) => ['a 200 without the sign', k])
+    ])('a rollback next to %s asks at once, not after a pause or on the next tick (k = %i)', async (answer, k) => {
+        await appear(1);
+        await step();
+        const gate = deferred();
+        manager.press = () => ({ status: 200, body: { ...frame('v2', '2a'), queued: true } });
+        manager.result = async () => {
+          await gate.promise;
+          for (let i = 0; i < k; i++) await null;
+          manager.frame = frame('v3', 'back');
+          return outcome('refused', 'no');
+        };
+        manager.frame = frame('v2', '2a');
+        await press(1);
+        manager.expire(); // the request held before the press: dropped
+        await step();
+        expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v2"' });
+        // Only this request answers: a quick 304, and the loop is about to pause.
+        const held = manager.held.splice(0);
+        gate.resolve();
+        for (let i = 0; i < -k; i++) await null;
+        if (answer === 'a quick 304') {
+          held.forEach((entry) => entry.resolve(new Response(null, { status: 304, headers: { etag: '"v2"', ...LONG } })));
+        } else {
+          manager.long = false; // rolled back: from now on every 2 s
+          held.forEach((entry) => entry.resolve(frameResponse(frame('v2', '2a'))));
+        }
+        await step();
+        expect(shown()[1]).toBe('back');
+        expect(timeouts.size).toBe(0);
+    });
+
     it.each([
       ['every 2 s', false],
       ['the long poll', true]
