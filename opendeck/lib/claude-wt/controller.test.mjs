@@ -655,6 +655,34 @@ describe('claude-wt slot controller', () => {
       expect(manager.maxActive).toBe(1);
     });
 
+    it('a 409 re-read that brings the same version is no reason to pause: the loop holds again at once', async () => {
+      await appear(1);
+      await settle();
+      manager.pressStatus = 409; // the slots did not change: the manager answers v1 again
+      await press(1);
+      await settle();
+      expect(manager.gets().at(-2)).toMatchObject({ url: WAIT_URL, ifNoneMatch: undefined });
+      expect(timeouts.size).toBe(0);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a refresh that cuts the retry after a failure asks again without wait: the keys come back at once', async () => {
+      await appear(1);
+      await settle();
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await settle();
+      manager.fetch.mockImplementationOnce((url, init) => new Promise((resolve, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+      runTimeout();
+      await settle();
+      const gets = manager.gets().length;
+      controller.refresh(BASE);
+      await settle();
+      // Then a 304 at once, and the loop holds the next one as usual.
+      expect(manager.gets().slice(gets).map((call) => call.url)).toEqual([SLOTS_URL, WAIT_URL]);
+    });
+
     it('stops when the keys are gone and starts one loop when a key comes back', async () => {
       await appear(1);
       await settle();

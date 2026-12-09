@@ -145,12 +145,12 @@ export function createSlotController({
       headers: conditional ? { 'If-None-Match': manager.etag } : {}
     });
     const long = response.headers.get(WAIT_HEADER) !== null;
-    if (response.status === 304 && conditional) return { fresh: null, long };
+    if (response.status === 304 && conditional) return { fresh: null, long, conditional };
     if (!response.ok) {
       await drain(response);
       throw new Error(`/claude-wt/slots answered ${response.status}`);
     }
-    return { fresh: { snapshot: parseSnapshot(await response.json()), etag: response.headers.get('etag') }, long };
+    return { fresh: { snapshot: parseSnapshot(await response.json()), etag: response.headers.get('etag') }, long, conditional };
   };
 
   /**
@@ -163,7 +163,7 @@ export function createSlotController({
   const poll = async (manager, options) => {
     const seq = ++manager.seq;
     try {
-      const { fresh, long } = await fetchSnapshot(manager, options);
+      const { fresh, long, conditional } = await fetchSnapshot(manager, options);
       if (manager.seq !== seq) return 'dropped';
 
       const changed = fresh && fresh.snapshot.version !== manager.snapshot?.version;
@@ -174,8 +174,9 @@ export function createSlotController({
       if (changed) log(`${manager.url}: version ${manager.snapshot.version}, setImage for slots: ${redrawn.join(', ') || 'none'}`);
       // Without an ETag the next request cannot be held, and the loop would spin.
       if (!long || !manager.etag) return 'short';
-      // The same version again (If-None-Match lost on the way) counts as a 304: a quick one pauses.
-      return changed ? 'long' : 'unchanged';
+      // The same version to If-None-Match (lost on the way) counts as a 304: a quick one pauses.
+      // Not after a 409: it drops the ETag, and the same version then is the expected answer.
+      return changed || !conditional ? 'long' : 'unchanged';
     } catch (error) {
       if (manager.seq !== seq) return 'dropped';
       markFailed(manager, error, { now, log, draw }, { failed: 'poll failed', stale: 'no answer, stale mark on' });
@@ -229,13 +230,11 @@ export function createSlotController({
         if (manager.seq !== seq) pollEvery(manager);
         return;
       }
-      // A refresh came after the answer but before this step: ask at once, no pause.
-      if (manager.seq !== seq) {
-        wait = LONG_POLL_WAIT_MS;
-        continue;
-      }
       const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
-      wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      // A dropped request keeps its `wait`: a retry after a failure cut short is still not held.
+      if (outcome !== 'dropped') wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      // A refresh came after the answer but before this step: ask at once, no pause.
+      if (manager.seq !== seq) continue;
       if (outcome === 'error' || quick) await pauseLoop(manager, POLL_INTERVAL_MS);
     }
   };
