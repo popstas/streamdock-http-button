@@ -197,6 +197,9 @@ export function createAnswersController({
    * AbortSignal.any: one controller, the timeout passes its reason on.
    */
   const abortable = (manager, ms) => {
+    // One request per manager: a newer one (a refresh next to the 2 s poll)
+    // cuts the older short, whose outcome `seq` drops anyway.
+    manager.abort?.abort();
     const controller = new AbortController();
     const timeout = AbortSignal.timeout(ms);
     timeout.addEventListener('abort', () => controller.abort(timeout.reason), { once: true });
@@ -212,17 +215,19 @@ export function createAnswersController({
   const fetchFrame = async (manager, wait) => {
     const conditional = manager.frame && manager.etag;
     const response = await fetchFn(`${manager.url}/claude-wt/answers${wait ? `?wait=${wait}` : ''}`, {
-      signal: wait ? abortable(manager, wait + POLL_TIMEOUT_MS) : AbortSignal.timeout(POLL_TIMEOUT_MS),
+      // Every request can be cut short, the retry without `wait` too: a refresh or
+      // keys that come back must never leave one hanging next to a new one.
+      signal: abortable(manager, wait + POLL_TIMEOUT_MS),
       cache: 'no-store',
       headers: conditional ? { 'If-None-Match': manager.etag } : {}
     });
     const long = response.headers.get(WAIT_HEADER) !== null;
-    if (response.status === 304 && conditional) return { fresh: null, long };
+    if (response.status === 304 && conditional) return { fresh: null, long, conditional };
     if (!response.ok) {
       await drain(response);
       throw new Error(`/claude-wt/answers answered ${response.status}`);
     }
-    return { fresh: { frame: parseFrame(await response.json()), etag: response.headers.get('etag') }, long };
+    return { fresh: { frame: parseFrame(await response.json()), etag: response.headers.get('etag') }, long, conditional };
   };
 
   /**
@@ -230,19 +235,23 @@ export function createAnswersController({
    * meanwhile or polling stopped.
    *
    * @returns {Promise<'long' | 'short' | 'unchanged' | 'error' | 'dropped'>} `long`/`short` — an answer from a
-   *   manager with or without the sign; `unchanged` — a 304 from one with the sign
+   *   manager with or without the sign (`short` too when it has no ETag: such a request cannot be held);
+   *   `unchanged` — a 304 from one with the sign, or a 200 with the known version to `If-None-Match`
    */
   const poll = async (manager, wait = 0) => {
     const seq = ++manager.seq;
     try {
-      const { fresh, long } = await fetchFrame(manager, wait);
+      const { fresh, long, conditional } = await fetchFrame(manager, wait);
       if (manager.seq !== seq) return 'dropped';
 
       const changed = fresh && fresh.frame.version !== manager.frame?.version;
       const redrawn = accept(manager, fresh);
       if (changed) log(`${manager.url}: answers version ${fresh.frame.version}, setImage for keys: ${redrawn.join(', ') || 'none'}`);
-      if (!long) return 'short';
-      return fresh ? 'long' : 'unchanged';
+      // Without an ETag the next request cannot be held, and the loop would spin.
+      if (!long || !manager.etag) return 'short';
+      // The same version to If-None-Match (lost on the way) counts as a 304: a quick one pauses.
+      // Not after a press: it drops the ETag, and the same version then is the expected answer.
+      return changed || !conditional ? 'long' : 'unchanged';
     } catch (error) {
       if (manager.seq !== seq) return 'dropped';
       markFailed(manager, error, { now, log, draw }, { failed: 'answers poll failed', stale: 'no answer, answer keys are blank' });
@@ -285,16 +294,22 @@ export function createAnswersController({
     let wait = LONG_POLL_WAIT_MS;
     while (manager.loop === token) {
       const startedAt = now();
+      const seq = manager.seq + 1;
       const outcome = await poll(manager, wait);
       if (manager.loop !== token) return;
       manager.abort = null;
       if (outcome === 'short') {
         manager.loop = null;
         startTimer(manager);
+        // A refresh that came meanwhile is not left to the next tick.
+        if (manager.seq !== seq) pollEvery(manager);
         return;
       }
       const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
-      wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      // A dropped request keeps its `wait`: a retry after a failure cut short is still not held.
+      if (outcome !== 'dropped') wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      // A refresh came after the answer but before this step: ask at once, no pause.
+      if (manager.seq !== seq) continue;
       if (outcome === 'error' || quick) await pauseLoop(manager, POLL_INTERVAL_MS);
     }
   };
@@ -376,7 +391,7 @@ export function createAnswersController({
     // The long poll asks again itself: the held request is aborted, not left
     // hanging next to a new one.
     else if (manager.loop !== null) interruptLoop(manager);
-    else if (manager.timer !== null) poll(manager);
+    else if (manager.timer !== null) pollEvery(manager);
   };
 
   /**
