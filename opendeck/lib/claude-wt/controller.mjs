@@ -135,7 +135,9 @@ export function createSlotController({
   const fetchSnapshot = async (manager, { unconditional = false, wait = 0 } = {}) => {
     const conditional = !unconditional && manager.snapshot && manager.etag;
     const response = await fetchFn(`${manager.url}/claude-wt/slots${wait ? `?wait=${wait}` : ''}`, {
-      signal: wait ? abortable(manager, wait + POLL_TIMEOUT_MS) : AbortSignal.timeout(POLL_TIMEOUT_MS),
+      // Every request can be cut short, the retry without `wait` too: a refresh or
+      // a key that comes back must never leave one hanging next to a new one.
+      signal: abortable(manager, wait + POLL_TIMEOUT_MS),
       cache: 'no-store',
       headers: conditional ? { 'If-None-Match': manager.etag } : {}
     });
@@ -167,7 +169,8 @@ export function createSlotController({
 
       const redrawn = draw(manager);
       if (changed) log(`${manager.url}: version ${manager.snapshot.version}, setImage for slots: ${redrawn.join(', ') || 'none'}`);
-      if (!long) return 'short';
+      // Without an ETag the next request cannot be held, and the loop would spin.
+      if (!long || !manager.etag) return 'short';
       return fresh ? 'long' : 'unchanged';
     } catch (error) {
       if (manager.seq !== seq) return 'dropped';

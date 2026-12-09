@@ -683,6 +683,34 @@ describe('claude-wt slot controller', () => {
       expect(manager.held).toHaveLength(1);
     });
 
+    it('a refresh during the retry after a failure aborts it: never two requests at once', async () => {
+      await appear(1);
+      await settle();
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await settle();
+      let retry;
+      manager.fetch.mockImplementationOnce((url, init) => new Promise((resolve, reject) => {
+        retry = { url };
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+      runTimeout();
+      await settle();
+      expect(retry.url).toBe(SLOTS_URL);
+      controller.refresh(BASE);
+      await settle();
+      expect(manager.maxActive).toBe(1);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a 200 with the sign but without an ETag does not spin: back to every 2 s', async () => {
+      manager.fetch.mockImplementation(async () => Response.json(
+        { version: 'v1', count: 1, slots: [{ slot: 1, svg: svg('a') }] }, { headers: LONG }));
+      await appear(1);
+      await settle();
+      expect(manager.gets()).toHaveLength(1);
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+    });
+
     it('stopAll aborts the held request', async () => {
       await appear(1);
       await settle();
