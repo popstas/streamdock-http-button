@@ -174,7 +174,8 @@ export function createSlotController({
       if (changed) log(`${manager.url}: version ${manager.snapshot.version}, setImage for slots: ${redrawn.join(', ') || 'none'}`);
       // Without an ETag the next request cannot be held, and the loop would spin.
       if (!long || !manager.etag) return 'short';
-      return fresh ? 'long' : 'unchanged';
+      // The same version again (If-None-Match lost on the way) counts as a 304: a quick one pauses.
+      return changed ? 'long' : 'unchanged';
     } catch (error) {
       if (manager.seq !== seq) return 'dropped';
       markFailed(manager, error, { now, log, draw }, { failed: 'poll failed', stale: 'no answer, stale mark on' });
@@ -224,6 +225,8 @@ export function createSlotController({
       if (outcome === 'short') {
         manager.loop = null;
         startTimer(manager);
+        // A refresh that came meanwhile is not left to the next tick.
+        if (manager.seq !== seq) pollEvery(manager);
         return;
       }
       // A refresh came after the answer but before this step: ask at once, no pause.
@@ -280,8 +283,9 @@ export function createSlotController({
    */
   const pollIfPolled = (manager, options = {}) => {
     if (!manager || !isPolled(manager)) return undefined;
-    if (manager.loop === null) return pollEvery(manager, options);
+    // Dropped in both modes: a 2 s tick that overtakes the re-read is unconditional too.
     if (options.unconditional) manager.etag = null;
+    if (manager.loop === null) return pollEvery(manager);
     interruptLoop(manager);
     return undefined;
   };

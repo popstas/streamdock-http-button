@@ -467,6 +467,21 @@ describe('claude-wt slot controller', () => {
       expect(alerts()).toEqual([]);
     });
 
+    it('a 409 drops the ETag: a 2 s tick that overtakes the re-read is unconditional too', async () => {
+      await appear(1);
+      manager.pressStatus = 409;
+      let release;
+      manager.fetch
+        .mockImplementationOnce(async () => new Response('{}', { status: 409 }))
+        .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      const pending = press(1);
+      await new Promise((resolve) => setImmediate(resolve));
+      await tick();
+      expect(manager.gets().at(-1).ifNoneMatch).toBeUndefined();
+      release(new Response(null, { status: 500 }));
+      await pending;
+    });
+
     it('drops a poll that the 409 re-read overtook', async () => {
       await appear(1);
       let release;
@@ -742,6 +757,35 @@ describe('claude-wt slot controller', () => {
       expect(timeouts.size).toBe(0);
       expect(manager.gets().length).toBeGreaterThan(gets);
       expect(manager.held).toHaveLength(1);
+    });
+
+    it('a 200 with the same version, quick (If-None-Match lost on the way), pauses 2 s like a quick 304', async () => {
+      await appear(1);
+      await settle();
+      const gets = manager.gets().length;
+      manager.held.splice(0).forEach((entry) => entry.resolve(Response.json(
+        { version: 'v1', count: 2, slots: [{ slot: 1, svg: svg('a') }, { slot: 2, svg: svg('b') }] },
+        { headers: { etag: '"v1"', ...LONG } })));
+      await settle();
+      expect(manager.gets()).toHaveLength(gets);
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+    });
+
+    it('a refresh during the move back to every 2 s polls at once, not on the next tick', async () => {
+      await appear(1);
+      await settle();
+      manager.long = false;
+      log.mockImplementation((line) => {
+        if (line.includes('version v2')) controller.refresh(BASE);
+      });
+      manager.version = 'v2';
+      manager.labels = ['old'];
+      const gets = manager.gets().length;
+      manager.held.splice(0).forEach((entry) => entry.resolve(Response.json(
+        { version: 'v2', count: 1, slots: [{ slot: 1, svg: svg('old') }] }, { headers: { etag: '"v2"' } })));
+      await settle();
+      expect(timers.size).toBe(1);
+      expect(manager.gets()).toHaveLength(gets + 1);
     });
 
     it('stopAll aborts the held request', async () => {
