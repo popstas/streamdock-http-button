@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSlotController } from './controller.mjs';
 import { LONG_PRESS_MS } from './hold.mjs';
 import { ACTION_UUID } from './ids.mjs';
-import { POLL_INTERVAL_MS } from './poll.mjs';
+import { LONG_POLL_WAIT_MS, POLL_INTERVAL_MS, POLL_TIMEOUT_MS } from './poll.mjs';
 
 const BASE = 'http://127.0.0.1:9722';
 const SLOTS_URL = `${BASE}/claude-wt/slots`;
@@ -11,21 +11,60 @@ const svg = (label) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128
 const event = (name, n, settings) => ({ event: name, action: ACTION_UUID, context: ctx(n), payload: { settings } });
 const decode = (message) => Buffer.from(message.payload.image.split(',')[1], 'base64').toString('utf8');
 
-/** windows11-manager as the spec describes it; `labels` are the pictures of slots 1..n. */
+/** The sign of a manager that holds `?wait=` requests for the slots. */
+const LONG = { 'x-slots-wait': '10000' };
+
+/**
+ * windows11-manager as the spec describes it; `labels` are the pictures of
+ * slots 1..n. With `long` it is the newer one: every answer about the slots
+ * carries the sign, and a request with `?wait=` and the current version is held
+ * (`held`) until `change` or `expire`.
+ */
 function fakeManager() {
+  const snapshotResponse = (headers = {}) => {
+    const slots = manager.labels.map((label, i) => ({ slot: i + 1, svg: svg(label) }));
+    return Response.json({ version: manager.version, count: slots.length, slots }, { headers: { etag: `"${manager.version}"`, ...headers } });
+  };
   const manager = {
     version: 'v1',
     labels: ['a', 'b'],
     down: false,
+    long: false,
+    /** Held requests: { url, resolve, reject }. */
+    held: [],
+    /** Requests about the slots under way now, and the most at once. */
+    active: 0,
+    maxActive: 0,
     pressStatus: 200,
+    /** New slots: held requests get them at once. */
+    change: (version, labels) => {
+      Object.assign(manager, { version, labels });
+      for (const entry of manager.held.splice(0)) entry.resolve(snapshotResponse(LONG));
+    },
+    /** `wait` is over: held requests get 304. */
+    expire: () => {
+      const etag = `"${manager.version}"`;
+      for (const entry of manager.held.splice(0)) entry.resolve(new Response(null, { status: 304, headers: { etag, ...LONG } }));
+    },
     calls: [],
     fetch: vi.fn(async (url, init = {}) => {
       if (manager.down) throw new Error('connect ECONNREFUSED');
       if (init.method === 'POST') return new Response('{}', { status: manager.pressStatus });
       const etag = `"${manager.version}"`;
-      if (init.headers?.['If-None-Match'] === etag) return new Response(null, { status: 304, headers: { etag } });
-      const slots = manager.labels.map((label, i) => ({ slot: i + 1, svg: svg(label) }));
-      return Response.json({ version: manager.version, count: slots.length, slots }, { headers: { etag } });
+      const sign = manager.long ? LONG : {};
+      const same = init.headers?.['If-None-Match'] === etag;
+      if (manager.long && same && url.includes('?wait=')) {
+        return new Promise((resolve, reject) => {
+          const entry = { url, resolve, reject };
+          manager.held.push(entry);
+          init.signal?.addEventListener('abort', () => {
+            manager.held = manager.held.filter((other) => other !== entry);
+            reject(init.signal.reason);
+          });
+        });
+      }
+      if (same) return new Response(null, { status: 304, headers: { etag, ...sign } });
+      return snapshotResponse(sign);
     }),
     gets: () => manager.calls.filter((call) => call.method === 'GET'),
     posts: () => manager.calls.filter((call) => call.method === 'POST')
@@ -34,12 +73,13 @@ function fakeManager() {
 }
 
 describe('claude-wt slot controller', () => {
-  let manager, sent, timers, clock, log, controller;
+  let manager, sent, timers, timeouts, clock, log, controller;
 
   beforeEach(() => {
     manager = fakeManager();
     sent = [];
     timers = new Map();
+    timeouts = new Map();
     clock = 1_000_000;
     log = vi.fn();
     let nextTimer = 1;
@@ -48,13 +88,21 @@ describe('claude-wt slot controller', () => {
       send: (message) => sent.push(message),
       fetch: (url, init = {}) => {
         manager.calls.push({ method: init.method ?? 'GET', url, ifNoneMatch: init.headers?.['If-None-Match'] });
-        return manager.fetch(url, init);
+        if (init.method === 'POST') return manager.fetch(url, init);
+        manager.active++;
+        manager.maxActive = Math.max(manager.maxActive, manager.active);
+        return Promise.resolve(manager.fetch(url, init)).finally(() => manager.active--);
       },
       setInterval: (fn, delay) => {
         timers.set(nextTimer, { fn, delay });
         return nextTimer++;
       },
       clearInterval: (id) => timers.delete(id),
+      setTimeout: (fn, delay) => {
+        timeouts.set(nextTimer, { fn, delay });
+        return nextTimer++;
+      },
+      clearTimeout: (id) => timeouts.delete(id),
       now: () => clock,
       log
     });
@@ -419,6 +467,21 @@ describe('claude-wt slot controller', () => {
       expect(alerts()).toEqual([]);
     });
 
+    it('a 409 drops the ETag: a 2 s tick that overtakes the re-read is unconditional too', async () => {
+      await appear(1);
+      manager.pressStatus = 409;
+      let release;
+      manager.fetch
+        .mockImplementationOnce(async () => new Response('{}', { status: 409 }))
+        .mockImplementationOnce(() => new Promise((resolve) => (release = resolve)));
+      const pending = press(1);
+      await new Promise((resolve) => setImmediate(resolve));
+      await tick();
+      expect(manager.gets().at(-1).ifNoneMatch).toBeUndefined();
+      release(new Response(null, { status: 500 }));
+      await pending;
+    });
+
     it('drops a poll that the 409 re-read overtook', async () => {
       await appear(1);
       let release;
@@ -465,6 +528,281 @@ describe('claude-wt slot controller', () => {
         { event: 'showAlert', context: ctx(1) }
       ]);
     });
+  });
+  describe('long poll (a manager with X-Slots-Wait)', () => {
+    const WAIT_URL = `${SLOTS_URL}?wait=8000`;
+    const press = (n) => controller.handle(event('keyUp', n));
+    const settle = async () => {
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    };
+    const runTimeout = () => {
+      const [[id, { fn }]] = [...timeouts.entries()];
+      timeouts.delete(id);
+      fn();
+    };
+
+    beforeEach(() => {
+      manager.long = true;
+    });
+
+    it('asks once without wait, then holds one request with wait=8000 and no interval', async () => {
+      await Promise.all([appear(1), appear(2)]);
+      await settle();
+      expect(manager.gets().map(({ url, ifNoneMatch }) => [url, ifNoneMatch])).toEqual([
+        [SLOTS_URL, undefined],
+        [WAIT_URL, '"v1"']
+      ]);
+      expect(manager.held).toHaveLength(1);
+      expect(timers.size).toBe(0);
+    });
+
+    it('draws new slots as soon as they come and asks again at once', async () => {
+      await Promise.all([appear(1), appear(2)]);
+      await settle();
+      sent.length = 0;
+      manager.change('v2', ['a', 'B']);
+      await settle();
+      expect(drawn()).toEqual([[ctx(2), 'B']]);
+      expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v2"' });
+      expect(manager.held).toHaveLength(1);
+      expect(log).toHaveBeenCalledWith(`${BASE}: version v2, setImage for slots: 2`);
+    });
+
+    it('asks again with the same version after 304, drawing nothing; a quick 304 pauses 2 s', async () => {
+      await appear(1);
+      await settle();
+      sent.length = 0;
+      clock += LONG_POLL_WAIT_MS;
+      manager.expire();
+      await settle();
+      expect(sent).toEqual([]);
+      expect(manager.gets().slice(-2).map((call) => call.ifNoneMatch)).toEqual(['"v1"', '"v1"']);
+      expect(manager.held).toHaveLength(1);
+      const gets = manager.gets().length;
+      manager.expire(); // the clock has not moved: the manager did not wait
+      await settle();
+      expect(manager.gets()).toHaveLength(gets);
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+      runTimeout();
+      await settle();
+      expect(manager.gets()).toHaveLength(gets + 1);
+    });
+
+    it('gives the request 8 s of wait plus the usual 1.5 s', async () => {
+      const timeout = vi.spyOn(AbortSignal, 'timeout');
+      await appear(1);
+      await settle();
+      expect(timeout.mock.calls).toEqual([[POLL_TIMEOUT_MS], [LONG_POLL_WAIT_MS + POLL_TIMEOUT_MS]]);
+      timeout.mockRestore();
+    });
+
+    it('after a failure waits 2 s, asks without wait, and goes stale only after 9 s, as before', async () => {
+      await appear(1);
+      await settle();
+      manager.down = true;
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await settle();
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+      for (let i = 0; i < 4; i++) {
+        clock += POLL_INTERVAL_MS;
+        runTimeout();
+        await settle();
+      }
+      expect(images().some(isStale)).toBe(false);
+      clock += POLL_INTERVAL_MS;
+      runTimeout();
+      await settle();
+      expect(isStale(images().at(-1))).toBe(true);
+
+      manager.down = false;
+      runTimeout();
+      await settle();
+      expect(isStale(images().at(-1))).toBe(false);
+      expect(manager.gets().at(-2).url).toBe(SLOTS_URL);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('refresh aborts the held request and asks at once: never two requests, no error line', async () => {
+      await appear(1);
+      await settle();
+      const held = manager.held[0];
+      manager.version = 'kids';
+      manager.labels = ['child'];
+      controller.refresh(BASE);
+      await settle();
+      expect(manager.held).not.toContain(held);
+      expect(drawn().at(-1)).toEqual([ctx(1), 'child']);
+      expect(manager.maxActive).toBe(1);
+      expect(manager.held).toHaveLength(1);
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('a press carries the version of the last snapshot; a 409 re-reads unconditionally', async () => {
+      await appear(1);
+      await settle();
+      manager.change('v2', ['b']);
+      await settle();
+      manager.pressStatus = 409;
+      manager.version = 'v3';
+      manager.labels = ['fresh'];
+      await press(1);
+      await settle();
+      expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/slot/1/press?v=v2`]);
+      const afterPress = manager.gets().slice(-2);
+      expect(afterPress[0]).toMatchObject({ url: WAIT_URL, ifNoneMatch: undefined });
+      expect(afterPress[1]).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v3"' });
+      expect(drawn().at(-1)).toEqual([ctx(1), 'fresh']);
+      expect(manager.maxActive).toBe(1);
+    });
+
+    it('stops when the keys are gone and starts one loop when a key comes back', async () => {
+      await appear(1);
+      await settle();
+      controller.handle(event('willDisappear', 1));
+      await settle();
+      expect(manager.held).toHaveLength(0);
+      expect(timers.size + timeouts.size).toBe(0);
+      await appear(1);
+      await settle();
+      expect(manager.held).toHaveLength(1);
+      expect(manager.maxActive).toBe(1);
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('a manager rolled back to the old version (no sign) is polled every 2 s again', async () => {
+      await appear(1);
+      await settle();
+      manager.long = false;
+      manager.version = 'v2';
+      manager.labels = ['old'];
+      manager.held.splice(0).forEach((entry) => entry.resolve(Response.json(
+        { version: 'v2', count: 1, slots: [{ slot: 1, svg: svg('old') }] }, { headers: { etag: '"v2"' } })));
+      await settle();
+      expect(drawn().at(-1)).toEqual([ctx(1), 'old']);
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+      const gets = manager.gets().length;
+      await tick();
+      expect(manager.gets()).toHaveLength(gets + 1);
+      expect(manager.gets().at(-1).url).toBe(SLOTS_URL);
+    });
+
+    it('an old manager updated in place (the sign appears) moves to the loop', async () => {
+      manager.long = false;
+      await appear(1);
+      expect(timers.size).toBe(1);
+      manager.long = true;
+      await tick();
+      await settle();
+      expect(timers.size).toBe(0);
+      expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v1"' });
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a refresh during the retry after a failure aborts it: never two requests at once', async () => {
+      await appear(1);
+      await settle();
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await settle();
+      let retry;
+      manager.fetch.mockImplementationOnce((url, init) => new Promise((resolve, reject) => {
+        retry = { url };
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+      runTimeout();
+      await settle();
+      expect(retry.url).toBe(SLOTS_URL);
+      controller.refresh(BASE);
+      await settle();
+      expect(manager.maxActive).toBe(1);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a 200 with the sign but without an ETag does not spin: back to every 2 s', async () => {
+      manager.fetch.mockImplementation(async () => Response.json(
+        { version: 'v1', count: 1, slots: [{ slot: 1, svg: svg('a') }] }, { headers: LONG }));
+      await appear(1);
+      await settle();
+      expect(manager.gets()).toHaveLength(1);
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+    });
+
+    it('a refresh next to the 2 s poll aborts the older request: one request per manager', async () => {
+      manager.long = false;
+      await appear(1);
+      let older;
+      manager.fetch.mockImplementationOnce((url, init) => new Promise((resolve, reject) => {
+        older = init.signal;
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+      const slow = tick();
+      await settle();
+      expect(older.aborted).toBe(false);
+      const refreshed = controller.refresh(BASE);
+      expect(older.aborted).toBe(true); // at once, not by its own 1.5 s timeout
+      await Promise.all([refreshed, slow]);
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('a refresh right after a failed answer is not delayed by the 2 s pause', async () => {
+      await appear(1);
+      await settle();
+      const gets = manager.gets().length;
+      // The refresh lands after the failed answer is taken, before the loop pauses:
+      // the failure line is written right there.
+      log.mockImplementation((line) => {
+        if (line.includes('poll failed')) controller.refresh(BASE);
+      });
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await settle();
+      expect(timeouts.size).toBe(0);
+      expect(manager.gets().length).toBeGreaterThan(gets);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a 200 with the same version, quick (If-None-Match lost on the way), pauses 2 s like a quick 304', async () => {
+      await appear(1);
+      await settle();
+      const gets = manager.gets().length;
+      manager.held.splice(0).forEach((entry) => entry.resolve(Response.json(
+        { version: 'v1', count: 2, slots: [{ slot: 1, svg: svg('a') }, { slot: 2, svg: svg('b') }] },
+        { headers: { etag: '"v1"', ...LONG } })));
+      await settle();
+      expect(manager.gets()).toHaveLength(gets);
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+    });
+
+    it('a refresh during the move back to every 2 s polls at once, not on the next tick', async () => {
+      await appear(1);
+      await settle();
+      manager.long = false;
+      log.mockImplementation((line) => {
+        if (line.includes('version v2')) controller.refresh(BASE);
+      });
+      manager.version = 'v2';
+      manager.labels = ['old'];
+      const gets = manager.gets().length;
+      manager.held.splice(0).forEach((entry) => entry.resolve(Response.json(
+        { version: 'v2', count: 1, slots: [{ slot: 1, svg: svg('old') }] }, { headers: { etag: '"v2"' } })));
+      await settle();
+      expect(timers.size).toBe(1);
+      expect(manager.gets()).toHaveLength(gets + 1);
+    });
+
+    it('stopAll aborts the held request', async () => {
+      await appear(1);
+      await settle();
+      controller.stopAll();
+      await settle();
+      expect(manager.held).toHaveLength(0);
+      expect(timers.size + timeouts.size).toBe(0);
+    });
+  });
+
+  it('an old manager (no sign): one request every 2 s, never with wait', async () => {
+    await Promise.all([appear(1), appear(2)]);
+    await tick(3);
+    expect(manager.gets().map((call) => call.url)).toEqual(Array(4).fill(SLOTS_URL));
+    expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
   });
 });
 

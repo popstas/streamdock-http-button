@@ -1,9 +1,11 @@
 import { createLongPress } from './hold.mjs';
 import { keyPicture, slotSvg } from './picture.mjs';
 import {
+  LONG_POLL_WAIT_MS,
   POLL_INTERVAL_MS,
   POLL_TIMEOUT_MS,
   PRESS_TIMEOUT_MS,
+  QUICK_ANSWER_MS,
   drain,
   drawSvg,
   errorText,
@@ -11,6 +13,9 @@ import {
   markFailed
 } from './poll.mjs';
 import { normalizeSlotSettings } from './settings.mjs';
+
+/** The sign of a manager that can hold the request: any answer about the slots carries it. */
+const WAIT_HEADER = 'x-slots-wait';
 
 /** @returns {import('./picture.mjs').Snapshot} */
 const parseSnapshot = (body) => {
@@ -69,8 +74,12 @@ export function createSlotController({
   /**
    * Managers by address. One outlives its keys: a key that comes back (profile
    * switch) is drawn from memory, because the manager will only answer 304.
+   * `timer` is the poll every 2 s (an older manager), `loop` the token of the
+   * running long poll (a newer one, `X-Slots-Wait`); at most one of them is
+   * set. `abort` stops the request the loop holds, `pause` is its wait after a
+   * failure. The same machine as the answer keys (answers.mjs).
    *
-   * @type {Map<string, { url: string, timer: any, snapshot: import('./picture.mjs').Snapshot | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number }>}
+   * @type {Map<string, { url: string, timer: any, loop: object | null, abort: AbortController | null, pause: { timer: any, resolve: () => void } | null, snapshot: import('./picture.mjs').Snapshot | null, etag: string | null, lastAnswerAt: number, stale: boolean, lastError: string | null, seq: number }>}
    */
   const managers = new Map();
 
@@ -78,7 +87,19 @@ export function createSlotController({
     const url = key.settings.managerUrl;
     let manager = managers.get(url);
     if (!manager) {
-      manager = { url, timer: null, snapshot: null, etag: null, lastAnswerAt: 0, stale: false, lastError: null, seq: 0 };
+      manager = {
+        url,
+        timer: null,
+        loop: null,
+        abort: null,
+        pause: null,
+        snapshot: null,
+        etag: null,
+        lastAnswerAt: 0,
+        stale: false,
+        lastError: null,
+        seq: 0
+      };
       managers.set(url, manager);
     }
     return manager;
@@ -94,31 +115,56 @@ export function createSlotController({
     return redrawn;
   };
 
-  /** Returns the new snapshot and its ETag, or null for "not modified". */
-  const fetchSnapshot = async (manager, unconditional) => {
+  /**
+   * A timeout that `abort` of the manager can cut short. Without
+   * AbortSignal.any: one controller, the timeout passes its reason on.
+   */
+  const abortable = (manager, ms) => {
+    // One request per manager: a newer one (a refresh next to the 2 s poll)
+    // cuts the older short, whose outcome `seq` drops anyway.
+    manager.abort?.abort();
+    const controller = new AbortController();
+    const timeout = AbortSignal.timeout(ms);
+    timeout.addEventListener('abort', () => controller.abort(timeout.reason), { once: true });
+    manager.abort = controller;
+    return controller.signal;
+  };
+
+  /**
+   * Returns the new snapshot and its ETag (`fresh`, null for "not modified")
+   * and whether the manager can hold the request (`long`). With `wait` the
+   * request may be held that long, and the loop can abort it.
+   */
+  const fetchSnapshot = async (manager, { unconditional = false, wait = 0 } = {}) => {
     const conditional = !unconditional && manager.snapshot && manager.etag;
-    const response = await fetchFn(`${manager.url}/claude-wt/slots`, {
-      signal: AbortSignal.timeout(POLL_TIMEOUT_MS),
+    const response = await fetchFn(`${manager.url}/claude-wt/slots${wait ? `?wait=${wait}` : ''}`, {
+      // Every request can be cut short, the retry without `wait` too: a refresh or
+      // a key that comes back must never leave one hanging next to a new one.
+      signal: abortable(manager, wait + POLL_TIMEOUT_MS),
       cache: 'no-store',
       headers: conditional ? { 'If-None-Match': manager.etag } : {}
     });
-    if (response.status === 304 && conditional) return null;
+    const long = response.headers.get(WAIT_HEADER) !== null;
+    if (response.status === 304 && conditional) return { fresh: null, long };
     if (!response.ok) {
       await drain(response);
       throw new Error(`/claude-wt/slots answered ${response.status}`);
     }
-    return { snapshot: parseSnapshot(await response.json()), etag: response.headers.get('etag') };
+    return { fresh: { snapshot: parseSnapshot(await response.json()), etag: response.headers.get('etag') }, long };
   };
 
   /**
    * An outcome is dropped when a newer poll was started meanwhile or polling
    * stopped: after a 409 the keys must never fall back to an older answer.
+   *
+   * @returns {Promise<'long' | 'short' | 'unchanged' | 'error' | 'dropped'>} `long`/`short` — an answer from a
+   *   manager with or without the sign; `unchanged` — a 304 from one with the sign
    */
-  const poll = async (manager, { unconditional = false } = {}) => {
+  const poll = async (manager, options) => {
     const seq = ++manager.seq;
     try {
-      const fresh = await fetchSnapshot(manager, unconditional);
-      if (manager.seq !== seq) return;
+      const { fresh, long } = await fetchSnapshot(manager, options);
+      if (manager.seq !== seq) return 'dropped';
 
       const changed = fresh && fresh.snapshot.version !== manager.snapshot?.version;
       if (fresh) Object.assign(manager, fresh);
@@ -126,14 +172,123 @@ export function createSlotController({
 
       const redrawn = draw(manager);
       if (changed) log(`${manager.url}: version ${manager.snapshot.version}, setImage for slots: ${redrawn.join(', ') || 'none'}`);
+      // Without an ETag the next request cannot be held, and the loop would spin.
+      if (!long || !manager.etag) return 'short';
+      // The same version again (If-None-Match lost on the way) counts as a 304: a quick one pauses.
+      return changed ? 'long' : 'unchanged';
     } catch (error) {
-      if (manager.seq !== seq) return;
+      if (manager.seq !== seq) return 'dropped';
       markFailed(manager, error, { now, log, draw }, { failed: 'poll failed', stale: 'no answer, stale mark on' });
+      return 'error';
     }
   };
 
-  /** Re-reads the slots out of turn, only while the manager is polled. */
-  const pollIfPolled = (manager, options) => (manager?.timer != null ? poll(manager, options) : undefined);
+  /** Waits `ms`, unless the loop is restarted or stopped meanwhile. */
+  const pauseLoop = (manager, ms) =>
+    new Promise((resolve) => {
+      manager.pause = {
+        resolve,
+        timer: setTimeoutFn(() => {
+          manager.pause = null;
+          resolve();
+        }, ms)
+      };
+    });
+
+  /** Cuts the held request and the pause short; the poll it was in is dropped. */
+  const interruptLoop = (manager) => {
+    manager.seq++;
+    manager.abort?.abort();
+    manager.abort = null;
+    if (manager.pause) {
+      clearTimeoutFn(manager.pause.timer);
+      manager.pause.resolve();
+      manager.pause = null;
+    }
+  };
+
+  /**
+   * The long poll of a newer manager: one request at a time, the next one as
+   * soon as the answer is drawn. After a failure, a pause of 2 s as before, and
+   * the next request does not wait, so the keys come back at once. An answer
+   * without the sign (the manager was rolled back) goes back to the poll every
+   * 2 s. Ends when `loop` is no longer its token: keys gone, or another loop.
+   */
+  const runLoop = async (manager, token) => {
+    let wait = LONG_POLL_WAIT_MS;
+    while (manager.loop === token) {
+      const startedAt = now();
+      const seq = manager.seq + 1;
+      const outcome = await poll(manager, { wait });
+      if (manager.loop !== token) return;
+      manager.abort = null;
+      if (outcome === 'short') {
+        manager.loop = null;
+        startTimer(manager);
+        // A refresh that came meanwhile is not left to the next tick.
+        if (manager.seq !== seq) pollEvery(manager);
+        return;
+      }
+      // A refresh came after the answer but before this step: ask at once, no pause.
+      if (manager.seq !== seq) {
+        wait = LONG_POLL_WAIT_MS;
+        continue;
+      }
+      const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
+      wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
+      if (outcome === 'error' || quick) await pauseLoop(manager, POLL_INTERVAL_MS);
+    }
+  };
+
+  /** The poll every 2 s: an older manager, or a newer one before its first answer. */
+  const startTimer = (manager) => {
+    manager.timer = setIntervalFn(() => pollEvery(manager), POLL_INTERVAL_MS);
+  };
+
+  const startLoop = (manager) => {
+    const token = {};
+    manager.loop = token;
+    runLoop(manager, token);
+  };
+
+  /**
+   * One poll of the 2 s timer, and the first poll of every manager: it never
+   * waits. An answer with the sign moves the manager to the long poll.
+   */
+  const pollEvery = async (manager, options) => {
+    const outcome = await poll(manager, options);
+    if ((outcome === 'long' || outcome === 'unchanged') && manager.timer !== null) {
+      clearIntervalFn(manager.timer);
+      manager.timer = null;
+      startLoop(manager);
+    }
+  };
+
+  const isPolled = (manager) => manager.timer !== null || manager.loop !== null;
+
+  const stopPolling = (manager) => {
+    if (manager.timer !== null) clearIntervalFn(manager.timer);
+    manager.timer = null;
+    manager.loop = null;
+    interruptLoop(manager);
+  };
+
+  /**
+   * Re-reads the slots out of turn, only while the manager is polled. The long
+   * poll asks again itself: the held request is aborted, not left hanging next
+   * to a new one; `unconditional` drops the ETag, so the next request is not
+   * held and brings the snapshot whatever its version.
+   *
+   * @returns {Promise<void> | undefined} the poll of the 2 s timer, for tests
+   */
+  const pollIfPolled = (manager, options = {}) => {
+    if (!manager || !isPolled(manager)) return undefined;
+    // Dropped in both modes: a 2 s tick that overtakes the re-read is unconditional too.
+    if (options.unconditional) manager.etag = null;
+    if (manager.loop === null) return pollEvery(manager);
+    interruptLoop(manager);
+    return undefined;
+  };
 
   /**
    * Starts polling the managers that have visible keys and stops the rest.
@@ -144,15 +299,13 @@ export function createSlotController({
     const used = new Set([...keys.values()].map(managerOf));
     const started = [];
     for (const manager of managers.values()) {
-      if (used.has(manager) && manager.timer === null) {
+      if (used.has(manager) && !isPolled(manager)) {
         // The silence while nobody asked does not count.
         manager.lastAnswerAt = now();
-        manager.timer = setIntervalFn(() => poll(manager), POLL_INTERVAL_MS);
-        started.push(poll(manager));
-      } else if (!used.has(manager) && manager.timer !== null) {
-        clearIntervalFn(manager.timer);
-        manager.timer = null;
-        manager.seq++;
+        startTimer(manager);
+        started.push(pollEvery(manager));
+      } else if (!used.has(manager) && isPolled(manager)) {
+        stopPolling(manager);
       }
     }
     return Promise.all(started);

@@ -43,7 +43,7 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
 
   beforeEach(async () => {
     received = [];
-    manager = { version: 'v1', labels: ['a', 'b'], known: ['v1'], hang: false, statuses: [], presses: [] };
+    manager = { version: 'v1', labels: ['a', 'b'], known: ['v1'], hang: false, statuses: [], presses: [], slotsLong: false, slotsHeld: [], slotsGets: 0 };
     // `down` is a status for GET; `hang` makes only GET of the answers hang.
     Object.assign(manager, { slotsDown: 0, answers: { frame: answerFrame('a1'), down: 0, hang: false, gets: 0, presses: [], next: null, menu: null, slotsOnMore: null, slotsOnFrame: null, mores: [], long: false, held: [] } });
     // Like windows11-manager by the spec: quoted ETag, 304 without a body, 409
@@ -88,13 +88,21 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
         if (status === 200) Object.assign(answers, answers.next);
         res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(answers.frame));
       } else if (req.method === 'GET' && url.pathname === '/claude-wt/slots') {
+        manager.slotsGets++;
         if (manager.slotsDown) return res.writeHead(manager.slotsDown).end();
         const etag = `"${manager.version}"`;
+        // A newer manager: the sign on every answer, `?wait=` with the current version is held.
+        const sign = manager.slotsLong ? { 'x-slots-wait': '10000' } : {};
+        if (manager.slotsLong && url.searchParams.get('wait') && req.headers['if-none-match'] === etag) {
+          manager.slotsHeld.push(res);
+          res.on('close', () => (manager.slotsHeld = manager.slotsHeld.filter((other) => other !== res)));
+          return;
+        }
         const status = req.headers['if-none-match'] === etag ? 304 : 200;
         manager.statuses.push(status);
-        if (status === 304) return res.writeHead(304, { etag, 'cache-control': 'no-store' }).end();
+        if (status === 304) return res.writeHead(304, { etag, 'cache-control': 'no-store', ...sign }).end();
         const slots = manager.labels.map((label, i) => ({ slot: i + 1, svg: svg(label) }));
-        res.writeHead(200, { etag, 'content-type': 'application/json', 'cache-control': 'no-store' });
+        res.writeHead(200, { etag, 'content-type': 'application/json', 'cache-control': 'no-store', ...sign });
         res.end(JSON.stringify({ version: manager.version, count: slots.length, slots }));
       } else if (req.method === 'POST' && press) {
         const version = url.searchParams.get('v');
@@ -319,6 +327,36 @@ describe('built claude-wt plugin against a fake OpenDeck', () => {
     await until(() => answerPictures(1).length === 3);
     expect(answerPictures(1)[2]).toBe(svg('y'));
     expect(Date.now() - pressedAt).toBeLessThan(500);
+    expect(received.some((message) => message.event === 'showAlert')).toBe(false);
+  }, 20000);
+
+  it('with a manager that holds the slots request, new slots are drawn at once and a press goes by their version', async () => {
+    await registered();
+    manager.slotsLong = true;
+    appear(1);
+    await until(() => pictures(1).length);
+    await until(() => manager.slotsHeld.length === 1);
+    const gets = manager.slotsGets;
+
+    Object.assign(manager, { version: 'v2', labels: ['A'], known: ['v2'] });
+    const slots = [{ slot: 1, svg: svg('A') }];
+    const since = Date.now();
+    for (const res of manager.slotsHeld.splice(0)) {
+      res.writeHead(200, { etag: '"v2"', 'content-type': 'application/json', 'x-slots-wait': '10000' })
+        .end(JSON.stringify({ version: 'v2', count: 1, slots }));
+    }
+    await until(() => pictures(1).length === 2);
+    expect(pictures(1)[1]).toBe(svg('A'));
+    expect(Date.now() - since).toBeLessThan(500);
+
+    // The next request is held again: no spinning.
+    await until(() => manager.slotsHeld.length === 1);
+    await pause(500);
+    expect(manager.slotsGets).toBe(gets + 1);
+
+    emit('keyUp', 1);
+    await until(() => manager.presses.length);
+    expect(manager.presses).toEqual([{ slot: 1, version: 'v2', status: 200 }]);
     expect(received.some((message) => message.event === 'showAlert')).toBe(false);
   }, 20000);
 
