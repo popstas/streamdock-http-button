@@ -711,6 +711,39 @@ describe('claude-wt slot controller', () => {
       expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
     });
 
+    it('a refresh next to the 2 s poll aborts the older request: one request per manager', async () => {
+      manager.long = false;
+      await appear(1);
+      let older;
+      manager.fetch.mockImplementationOnce((url, init) => new Promise((resolve, reject) => {
+        older = init.signal;
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+      const slow = tick();
+      await settle();
+      expect(older.aborted).toBe(false);
+      const refreshed = controller.refresh(BASE);
+      expect(older.aborted).toBe(true); // at once, not by its own 1.5 s timeout
+      await Promise.all([refreshed, slow]);
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('a refresh right after a failed answer is not delayed by the 2 s pause', async () => {
+      await appear(1);
+      await settle();
+      const gets = manager.gets().length;
+      // The refresh lands after the failed answer is taken, before the loop pauses:
+      // the failure line is written right there.
+      log.mockImplementation((line) => {
+        if (line.includes('poll failed')) controller.refresh(BASE);
+      });
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await settle();
+      expect(timeouts.size).toBe(0);
+      expect(manager.gets().length).toBeGreaterThan(gets);
+      expect(manager.held).toHaveLength(1);
+    });
+
     it('stopAll aborts the held request', async () => {
       await appear(1);
       await settle();

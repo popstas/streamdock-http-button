@@ -120,6 +120,9 @@ export function createSlotController({
    * AbortSignal.any: one controller, the timeout passes its reason on.
    */
   const abortable = (manager, ms) => {
+    // One request per manager: a newer one (a refresh next to the 2 s poll)
+    // cuts the older short, whose outcome `seq` drops anyway.
+    manager.abort?.abort();
     const controller = new AbortController();
     const timeout = AbortSignal.timeout(ms);
     timeout.addEventListener('abort', () => controller.abort(timeout.reason), { once: true });
@@ -214,6 +217,7 @@ export function createSlotController({
     let wait = LONG_POLL_WAIT_MS;
     while (manager.loop === token) {
       const startedAt = now();
+      const seq = manager.seq + 1;
       const outcome = await poll(manager, { wait });
       if (manager.loop !== token) return;
       manager.abort = null;
@@ -221,6 +225,11 @@ export function createSlotController({
         manager.loop = null;
         startTimer(manager);
         return;
+      }
+      // A refresh came after the answer but before this step: ask at once, no pause.
+      if (manager.seq !== seq) {
+        wait = LONG_POLL_WAIT_MS;
+        continue;
       }
       const quick = outcome === 'unchanged' && wait && now() - startedAt < QUICK_ANSWER_MS;
       wait = outcome === 'error' ? 0 : LONG_POLL_WAIT_MS;
