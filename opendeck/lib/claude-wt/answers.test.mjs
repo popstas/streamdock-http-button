@@ -1793,6 +1793,104 @@ describe('claude-wt answers controller', () => {
       expect(manager.held).toHaveLength(1);
     });
 
+    /** The next request hangs until it is aborted. */
+    const hangNext = () => {
+      const request = {};
+      manager.fetch.mockImplementationOnce((url, init) => new Promise((resolve, reject) => {
+        Object.assign(request, { url, signal: init.signal });
+        init.signal.addEventListener('abort', () => reject(init.signal.reason));
+      }));
+      return request;
+    };
+
+    it('keys that go and come back during the retry after a failure abort it: never two requests at once', async () => {
+      await appear(1);
+      await step();
+      manager.held.splice(0).forEach((entry) => entry.reject(new Error('connect ECONNRESET')));
+      await step();
+      const retry = hangNext();
+      [...timeouts.values()][0].fn();
+      await step();
+      expect(retry.url).toBe(ANSWERS_URL);
+      controller.handle(event('willDisappear', 1));
+      expect(retry.signal.aborted).toBe(true); // at once, not by its own 1.5 s timeout
+      await step();
+      await appear(1);
+      await step();
+      expect(manager.maxActive).toBe(1);
+      expect(manager.held).toHaveLength(1);
+    });
+
+    it('a 200 with the sign but without an ETag does not spin: back to every 2 s', async () => {
+      manager.fetch.mockImplementation(async () => {
+        // A cap, so that a spinning loop fails the test instead of hanging it.
+        if (manager.gets().length > 20) return new Promise(() => {});
+        return Response.json(frame('v1', '1a'), { headers: LONG });
+      });
+      await appear(1);
+      await step();
+      expect(manager.gets()).toHaveLength(1);
+      expect([...timers.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+    });
+
+    it('a rollback next to the 2 s poll aborts the older request: one request per manager', async () => {
+      manager.long = false;
+      await appear(1);
+      manager.press = () => ({ status: 200, body: { ...frame('v2', '2a'), queued: true } });
+      manager.result = async () => ({ status: 200, body: { result: 'refused', reason: 'no' } });
+      const older = hangNext();
+      const slow = tick();
+      await step();
+      expect(older.signal.aborted).toBe(false);
+      await press(1);
+      await step();
+      expect(older.signal.aborted).toBe(true); // at once, not by its own 1.5 s timeout
+      await slow;
+      // The older one is cut as the newer starts; its outcome is dropped, not a failure.
+      expect(log.mock.calls.flat().filter((line) => line.includes('poll failed'))).toEqual([]);
+    });
+
+    it('a quick 200 with the same version to a conditional request (If-None-Match lost) pauses 2 s like a quick 304', async () => {
+      await appear(1);
+      await step();
+      const gets = manager.gets().length;
+      manager.held.splice(0).forEach((entry) => entry.resolve(frameResponse(frame('v1', '1a', '1b'), LONG)));
+      await step();
+      expect(manager.gets()).toHaveLength(gets);
+      expect([...timeouts.values()].map(({ delay }) => delay)).toEqual([POLL_INTERVAL_MS]);
+    });
+
+    it('after a press the unconditional 200 with the version of the press is no reason to pause', async () => {
+      await appear(1);
+      await step();
+      manager.press = () => ({ status: 200, body: frame('v2', '2a') });
+      await press(1);
+      manager.change(frame('v2', '2a')); // the held request wakes: dropped, the next one has no ETag
+      await step();
+      expect(manager.gets().at(-2)).toMatchObject({ url: WAIT_URL, ifNoneMatch: undefined });
+      expect(timeouts.size).toBe(0);
+      expect(manager.held).toHaveLength(1);
+      expect(manager.gets().at(-1)).toMatchObject({ url: WAIT_URL, ifNoneMatch: '"v2"' });
+    });
+
+    it.each([
+      ['every 2 s', false],
+      ['the long poll', true]
+    ])('a 409 to a press drops the ETag in %s: the next request is unconditional', async (_name, long) => {
+      manager.long = long;
+      await appear(1);
+      await step();
+      const gets = manager.gets().length;
+      manager.press = () => ({ status: 409, body: frame('v2', '2a') });
+      manager.frame = frame('v2', '2a');
+      await press(1);
+      if (long) manager.held.splice(0).forEach((entry) => entry.resolve(frameResponse(frame('v1', 'old'), LONG)));
+      else await tick();
+      await step();
+      expect(manager.gets()[gets]).toMatchObject({ ifNoneMatch: undefined });
+      expect(shown()[1]).toBe('2a');
+    });
+
     it('stopAll aborts the held request', async () => {
       await appear(1);
       await step();
