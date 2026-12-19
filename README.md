@@ -306,9 +306,12 @@ own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the 
 #### The "more" key
 
 "Claude more" (`pro.popstas.claude-wt.more`) is one key, on the bottom row. A press turns the five answer keys into a
-menu for the session of the active window, `terminal zed explorer codex pr`; one more press on it, a menu item or about
-10 s without a press bring the main screen back. The menu is built and run by the manager: the answer keys draw and
-press whatever `/claude-wt/answers` gives them, menu items included. Key setting: `managerUrl` (same default).
+menu for the session of the active window, `terminal zed explorer agent pr`; one more press on it, a menu item or about
+10 s without a press bring the main screen back. `agent` is the one item that does not: it turns the keys into a second
+level, one key per agent the manager can start in the session's folder (`codex`, `agy`, without the session's own one),
+with its own 10 s; a press there starts that agent and brings the main screen back. The menu is built and run by the
+manager: the answer keys draw and press whatever `/claude-wt/answers` gives them, menu items included. Key setting:
+`managerUrl` (same default).
 
 - `keyUp` sends `POST /claude-wt/answers/more` without a body. `200` carries a frame of the answer keys, as
   `GET /claude-wt/answers` does (`{version, keys, mode}`); it is drawn at once, and polls started before it are dropped,
