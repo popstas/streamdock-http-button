@@ -54,7 +54,8 @@
 
 - Плагин `pro.popstas.claude-wt` (слоты, клавиши ответов, долгий опрос, «...», long-press) - `docs/rules/opendeck-claude-wt.md`.
 
-- `npm test` — vitest (e2e claude-wt идёт ~25 с: ждёт метку в реальном времени и гоняет собранный плагин);
+- `npm test` — vitest (~13 с; e2e claude-wt ждут в реальном времени и гоняют собранный плагин: файлы `claude-wt-plugin*.e2e.test.mjs`
+  идут параллельно, обвязка — `claude-wt-plugin.harness.mjs`; долгий тест клади в свой или короткий файл);
   `npm run build:opendeck` — оба плагина в `dist-opendeck/<uuid>.sdPlugin`. Файл в сборке лежит по тому же пути, что в
   `opendeck/`. Всё из корня `opendeck/lib/` едет в httpbutton; общие файлы для claude-wt перечислены в
   `script/build-opendeck.mjs` поимённо — новый импорт добавлять и туда.
