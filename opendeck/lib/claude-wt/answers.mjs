@@ -28,8 +28,8 @@ const WAIT_HEADER = 'x-answers-wait';
 
 /**
  * The answer is taken whole or not at all: a half of it could leave a letter
- * of one question next to a letter of another. Only a manager older than key 5
- * leaves it out, and then key 5 is blank, not left with its last picture.
+ * of one question next to a letter of another. Only an older manager leaves out
+ * keys 5-7, and then they are blank, not left with their last picture.
  *
  * @returns {Frame}
  */
