@@ -36,7 +36,12 @@ describe('claude-wt answer key settings', () => {
     expect(normalizeAnswerSettings({ key: 5 }).key).toBe(5);
   });
 
-  it.each([[0], [6], [-1], [1.5], ['x'], [''], [null]])('falls back to key 1 for %j', (key) => {
+  it('keeps the bottom row keys 6 and 7, not turned into key 1', () => {
+    expect(normalizeAnswerSettings({ key: 6 }).key).toBe(6);
+    expect(normalizeAnswerSettings({ key: '7' }).key).toBe(7);
+  });
+
+  it.each([[0], [8], [-1], [1.5], ['x'], [''], [null]])('falls back to key 1 for %j', (key) => {
     expect(normalizeAnswerSettings({ key }).key).toBe(1);
   });
 });

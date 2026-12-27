@@ -243,15 +243,17 @@ Spec: `docs/superpowers/specs/2026-11-30-claude-wt-opendeck-plugin-design.md`. K
 Five "Claude answer" keys, the whole top row, show the options of the current question of the agent in the active window (`1a 1b 1c 1d 1e`),
 question by question, then Enter on the key of the last answer. A press makes the manager type the option (`1a `)
 into the terminal.
-Spec: `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`. Key settings: `key` (1-5) and `managerUrl`
+Two more "Claude answer" keys, `key` 6 and 7, sit on the bottom row: the manager draws on them the session list and
+Answer of ccfzf-picker (with the number of unread sessions), and the actions of Answer while its window is active.
+`--add-answers` does not put them on a profile.
+Spec: `docs/superpowers/specs/2026-11-30-claude-wt-answers-design.md`. Key settings: `key` (1-7) and `managerUrl`
 (same default). It needs a windows11-manager that serves `/claude-wt/answers`, which answers only to requests from its
 own machine, addressed to `127.0.0.1` or `localhost`. With an older manager the keys go blank after about 10 s.
 
-- Keys 1-4 must be in every answer of the manager, key 5 may be missing: a manager older than key 5 sends only 1-4,
-  and key 5 is then blank, so a press on it is dropped. An answer without one of keys 1-4, or with an empty key 5, is
-  unreadable, as before. The other way round, a plugin older than key 5 ignores key 5 in the answer: keys 1-4 work, and
-  its key settings take `key` 1-4 only, so a key 5 in the profile is read as key 1. Deploy the plugin before adding key 5
-  to the profile.
+- Keys 1-4 must be in every answer of the manager, keys 5-7 may be missing: an older manager does not send them, such
+  a key is then blank, and a press on it is dropped. An answer without one of keys 1-4, or with an empty picture of any
+  key, is unreadable, as before. The other way round, an older plugin ignores the extra keys in the answer, and its key
+  settings read an unknown `key` as key 1. Deploy the plugin before adding new keys to the profile.
 
 - Their own poll, `GET /claude-wt/answers`, works like the one of the slots and is independent of it: a failure of one
   does not affect the other.

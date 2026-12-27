@@ -8,7 +8,7 @@
 import { ANSWER_ACTION, buildClaudeWtManifest, MORE_ACTION, SLOT_ACTION } from './claude-wt-manifest.mjs';
 import { PLUGIN_DIR as CLAUDE_WT_DIR } from './lib/claude-wt/ids.mjs';
 import {
-  ANSWER_KEYS,
+  TOP_ANSWER_KEYS,
   normalizeAnswerSettings,
   normalizeMoreSettings,
   normalizeSlotSettings
@@ -227,9 +227,9 @@ export const DEFAULT_ANSWER_POSITIONS = [0, 1, 2, 3, 4];
  * @returns {{ profile: T, added: { position: number, key: number }[] }}
  */
 export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
-  if (!positions.every(isKeyPosition) || positions.length !== ANSWER_KEYS.length || new Set(positions).size !== positions.length) {
+  if (!positions.every(isKeyPosition) || positions.length !== TOP_ANSWER_KEYS.length || new Set(positions).size !== positions.length) {
     throw new Error(
-      `answer keys ${ANSWER_KEYS[0]}-${ANSWER_KEYS.at(-1)} need ${ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, ` +
+      `answer keys ${TOP_ANSWER_KEYS[0]}-${TOP_ANSWER_KEYS.at(-1)} need ${TOP_ANSWER_KEYS.length} different positions 0..${KEY_COUNT - 1}, ` +
         `one per key in this order, got ${positions.length}: ${positions.join(', ')}`
     );
   }
@@ -237,7 +237,7 @@ export function addAnswerKeys(profile, positions = DEFAULT_ANSWER_POSITIONS) {
   const keys = keysToEdit(profile);
   const added = [];
   positions.forEach((keyPosition, i) => {
-    const key = ANSWER_KEYS[i];
+    const key = TOP_ANSWER_KEYS[i];
     const current = keys[keyPosition];
     if (!current) added.push({ position: keyPosition, key });
     else if (current.action?.uuid !== ANSWER_ACTION.UUID || normalizeAnswerSettings(current.settings).key !== key) {

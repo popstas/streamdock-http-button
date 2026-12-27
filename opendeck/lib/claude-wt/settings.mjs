@@ -1,9 +1,11 @@
 export const DEFAULT_MANAGER_URL = 'http://127.0.0.1:9722';
-/** Numbers of the answer keys: the whole top row. */
-export const ANSWER_KEYS = [1, 2, 3, 4, 5];
+/** The answer keys of the top row, the ones `--add-answers` puts on a profile. */
+export const TOP_ANSWER_KEYS = [1, 2, 3, 4, 5];
+/** Numbers of the answer keys: the top row and two keys of the bottom row, 6 and 7. */
+export const ANSWER_KEYS = [...TOP_ANSWER_KEYS, 6, 7];
 /**
- * The keys every manager sends. One older than the fifth key sends only these,
- * and key 5 then stays blank.
+ * The keys every manager sends. An older one sends only these, or five: a key
+ * it does not send stays blank.
  */
 export const REQUIRED_ANSWER_KEYS = [1, 2, 3, 4];
 

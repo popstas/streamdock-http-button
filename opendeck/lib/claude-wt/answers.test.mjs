@@ -1268,6 +1268,19 @@ describe('claude-wt answers controller', () => {
 
     const appearFive = () => Promise.all([1, 2, 3, 4, 5].map((n) => appear(n)));
 
+    it('keeps the bottom row keys 6 and 7 blank when the manager sends no such keys, and presses key 7 when it does', async () => {
+      manager.frame = frame5('v1', '1a', '1b', '1c', '1d', '1e');
+      await Promise.all([6, 7].map((n) => appear(n)));
+      expect(shown()).toEqual({ 6: 'blank', 7: 'blank' });
+      await press(7);
+      expect(manager.posts()).toEqual([]);
+      manager.frame = { version: 'v2', keys: [...frame5('v2').keys, { key: 6, svg: svg('list') }, { key: 7, svg: svg('3') }] };
+      await tick();
+      expect(shown()).toEqual({ 6: 'list', 7: '3' });
+      await press(7);
+      expect(manager.posts().map((call) => call.url)).toEqual([`${BASE}/claude-wt/answers/7/press?v=v2`]);
+    });
+
     it('draws key 5 and sends its press', async () => {
       manager.frame = frame5('v1', '1a', '1b', '1c', '1d', '1e');
       await appearFive();
